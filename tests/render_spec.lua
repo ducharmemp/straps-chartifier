@@ -25,7 +25,7 @@ describe("normalize", function()
     local s, err = render.normalize({ kind = "pie", labels = { "a" }, series = { { values = { 1 } } } }, CONFIG)
     assert.is_nil(s)
     assert.matches("kind must be one of bar, stacked, diverging, column, stacked_column, line, scatter, sparkline,"
-      .. " histogram %(got pie%)", err)
+      .. " histogram, stairs, boxplot, heatmap, timeline %(got pie%)", err)
   end)
 
   it("rejects missing or empty series and labels", function()
@@ -595,6 +595,24 @@ describe("sparkline", function()
 end)
 
 describe("histogram", function()
+  it("assigns a sample on an interior boundary to the next bin", function()
+    local _, counts = render.histogram_bins({ 0.1, 0.25, 0.4 }, 2)
+    assert.same({ 1, 2 }, counts)
+  end)
+
+  it("prints distinct boundaries for small sample values", function()
+    local labels = render.histogram_bins({ 0.001, 0.004 }, 2, "ms")
+    assert.same({ "0.001 ms..0.0025 ms", "0.0025 ms..0.004 ms" }, labels)
+  end)
+  it("bins both ends of a range whose width overflows", function()
+    local _, counts = render.histogram_bins({ -1e308, 0, 1e308 }, 4)
+    assert.same({ 1, 0, 1, 1 }, counts)
+  end)
+
+  it("bins both ends of a subnormal range", function()
+    local _, counts = render.histogram_bins({ 0, 5e-324 }, 4)
+    assert.same({ 1, 0, 0, 1 }, counts)
+  end)
   it("bins the samples and draws a bar chart of counts", function()
     local o = draw({ kind = "histogram", bins = 2, width = 30, labels = nil,
       series = { { values = { 1, 2, 3, 4, 4 } } } })

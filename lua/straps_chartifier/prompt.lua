@@ -2,29 +2,23 @@ local M = {}
 
 M.LAYER = [[# Charts
 
-When a result is numeric and comparative, call show_chart instead of
-writing a list of numbers or a markdown table into the reply: counts per
-file, timings before and after, sizes, durations, a distribution of
-samples, a value over time. The chart opens in a split beside the
-transcript; the reply still states the one or two numbers the decision
-turns on and points at the chart for the rest.
+When a result is numeric and comparative, call show_chart. State the one or two
+numbers that support the conclusion and point to the chart for the rest.
+Keep a table for exact values with mixed units, text columns, or fewer than three rows.
 
-Kinds: bar for ranked categories (sort="desc" puts the largest first);
-stacked for parts of a total per category (time per stage, bytes per
-section); diverging for one delta per label, before minus after,
-negatives left of the zero axis; column for a few categories side by
-side, or several series per category; stacked_column when the reader
-compares totals and parts at once; line for a value over an ordered axis
-(commits, dates, iterations); scatter for one numeric variable against
-another (each series carries an x array); sparkline for a compact trend
-per series; histogram for raw samples, which it bins itself. Negative
-values go to diverging, line, scatter or sparkline. Two or more series
-share one labels array. Keep labels under 12 characters and pass the unit
-once in `unit`.
+Use bar for ranked categories and stacked for parts of a total per label.
+Use diverging for one signed delta per label and column for grouped columns.
+Use stacked_column to compare totals and parts across categories.
+Use line for ordered values, scatter for numeric x against y, and stairs for
+values that hold until the next point. Use sparkline for compact trends,
+histogram for sample counts by bin, and boxplot to compare sample distributions.
+Use heatmap for a matrix of values and timeline for start and finish spans.
 
-Keep a markdown table in the reply for exact values with mixed units,
-non-numeric columns, or fewer than three rows. skill.charting is the long
-form.]]
+Keep labels short and pass units via unit. Prefer source for existing CSV or
+JSON data. If a command produces the data, run it separately with permission
+and save the output to a file before charting it. show_chart does not run commands.
+Check the source and row count in the result. In Straps contextual mode,
+show_chart is currently denied. Respect the gate. See skill.charting for details.]]
 
 M.SKILL = [[Charting guidance for show_chart, the long form of the "# Charts" prompt section.
 
@@ -42,25 +36,47 @@ Choose the kind from the shape of the data:
 - stacked_column: one column per label, the series stacked bottom to top, scaled to the largest total.
   Use it when both the totals and their composition are the point; the row total is not printed, so add
   `unit` and keep the label count under about 12 so the columns stay two cells wide.
-- line: a value over an ordered axis. Several series draw in different highlight groups; the y range is
-  shared, so series with different magnitudes belong in separate charts.
-- scatter: one numeric variable against another, no labels; every series carries `x` as long as `values`
-  ("does file size predict parse time"). `unit` labels the y axis, `x_unit` the x axis ends. Points share
-  one x range and one y range across series.
-- sparkline: a one-row trend per series, for many series or for a glance. The row prints min..max; the
-  shape is relative to the series' own range.
-- histogram: pass the raw samples as one series and let the tool bin them (bins defaults to 10). Use it for
-  latency samples, file sizes, line counts: anything where the distribution matters more than each value.
+- line: connect values over ordered labels or numeric x. Supply an x array for every series when using
+  numeric x. Series share the axes unless drawn as small multiples.
+- scatter: plot one numeric variable against another. Omit labels and supply x as long as values in each
+  series (for example, file size against parse time).
+- stairs: hold each value until the next point, then draw the change. Use ordered labels or nondecreasing
+  numeric x in every series.
+- sparkline: show a trend in one row per series. Each row prints its own range and uses it as its scale.
+- histogram: pass one series of raw samples and let the tool count samples per bin. bins defaults to 10.
+- boxplot: compare distributions using one nonempty sample array per group, with no labels. The chart
+  shows the median, quartiles, whiskers and outliers. Sample counts may differ across groups.
+- heatmap: compare values in a matrix. Pass row labels and one series per column, with one value per row.
+- timeline: draw one row per interval on a shared time axis. Pass spans with label, start and finish;
+  require 0 <= start <= finish. Omit series and labels.
 
-Inputs the chart needs to read well:
-- labels: short, distinct, and in the order you want them drawn. A file path label should be the basename
-  or the path relative to the repo root; a date label should be the shortest unambiguous form.
-- unit: pass it once ("ms", "KB", "%"); every printed number carries it. Do not put units into labels or
-  series names.
-- series names: name every series when there are two or more; the legend prints them.
-- width and height: width defaults to the chart window's text width, capped at max_width, so omit it unless
-  the chart should be narrower. Raise height for line and scatter charts with many points. A clamped value
-  is reported at the end of the result.
+Use short, distinct labels in the order you want drawn. Name each series when there are two or more.
+Pass unit for y values and x_unit for a numeric x axis. Omit width to use the chart window's text width,
+subject to max_width. Raise height for crowded cartesian plots. The result reports dimension clamps.
+
+For line, scatter and stairs, use xlim and ylim to set visible limits and xscale or yscale for log10
+when that axis has positive coordinates and bounds. Log x requires numeric x. Use zero_y for a linear
+axis that includes zero. Use ticks and grid to mark intervals, style for braille, block or ascii, and
+references or annotations to mark data coordinates. For categorical x coordinates, use label positions
+starting at 1. Use small_multiples for 2 to 12 categorical series in bar, stacked, column,
+stacked_column, line, stairs or sparkline. Each pane can use its own unit. The panes share label
+order. Set explicit bounds when the panes need a common cartesian scale.
+
+Use source instead of direct labels and series when the data already exists as CSV with a header or a
+JSON array of objects. Supply format, path or loaded bufnr, values (the numeric column names), and
+label for categorical data or x for numeric-x charts. Omit label for boxplot and histogram. Timeline
+only takes direct spans. For a loaded buffer, start_line and end_line are 1-based and inclusive.
+If a command produces the data, run it separately under the normal execution gate and save CSV or
+JSON to a file. Pass that file as source.path and check the returned source and row count. show_chart
+does not execute commands. Straps contextual authorization currently denies show_chart, including
+calls with literal data. Respect the denial.
+
+Keep the returned chart_id to update that chart from the same session. Set update to "add_series"
+with complete series and no new labels. Set update to "append_points" with one batch per existing
+series in its original order. For an append, match the original x format and supply new labels if
+the chart has labels. Omit kind and source on updates. Timeline has no updates. Move the cursor
+onto a plotted datum to see original values below its row, including overlaps. Press gf or Enter
+for the first valid local file label at the cursor. Use :ls and :buffer to revisit up to 20 charts.
 
 What goes in the reply next to the chart: the conclusion and the one or two numbers it rests on
 ("parse() takes 68% of the run; the chart ranks the rest"). Do not transcribe the chart into prose.

@@ -1,24 +1,17 @@
 local M = {}
 
-local TOOL_DOC = "Show the user numeric data as a chart in a scratch split beside the transcript, with"
-  .. " one highlight group per series. Use it whenever a result is numeric and comparative (counts per"
-  .. " file, timings before and after, sizes, a distribution, a value over time) instead of listing the"
-  .. " numbers in the reply. Read-only: creates a scratch buffer, touches no files. Parameters: kind"
-  .. " (required) — 'bar' (ranked categories, horizontal), 'stacked' (one horizontal bar per label, the"
-  .. " series laid end to end and the total printed), 'diverging' (one series of deltas, negatives left"
-  .. " of a zero axis and positives right), 'column' (categories side by side, several series per"
-  .. " category), 'stacked_column' (one column per label, series stacked), 'line' (a value over an"
-  .. " ordered axis, braille), 'scatter' (x against values per series, braille; each series carries an x"
-  .. " array), 'sparkline' (one compact row per series), 'histogram' (raw samples, binned by the tool);"
-  .. " labels (required except for histogram and scatter) — one string per data point; series (required)"
-  .. " — array of { name, values, x? }, every values array as long as labels (histogram: one series of"
-  .. " raw samples; scatter: x as long as values); title, unit (optional) — unit is appended to every"
-  .. " printed y value; x_unit (optional, scatter); sort (optional) — 'asc' or 'desc' by the first"
-  .. " series or by the row total for stacked kinds; bins (optional, histogram) — bin count, default 10;"
-  .. " width, height (optional) — cells; split (optional) — 'vertical' (default) or 'horizontal'. bar,"
-  .. " stacked, column and stacked_column take values >= 0; diverging, line, scatter and sparkline take"
-  .. " any number. Returns 'opened a <kind> chart ...' on success, or 'show_chart: <reason>' when the input is"
-  .. " rejected."
+local TOOL_DOC = "Plot comparative data in a scratch split. For a new chart, give kind and direct series, a CSV/JSON source,"
+  .. " or spans for a timeline. Prefer source over transcribing numeric data. Source files and loaded buffer ranges are read"
+  .. " without executing commands; the chart reports the source and row count. Returns chart_id for same-session updates."
+  .. " Move the cursor over a plotted datum to inspect its original value; gf or Enter follows local file labels."
+  .. " Invalid inputs return 'show_chart: <reason>' without replacing the chart. See skill.charting for chart selection."
+
+local axis = { type = "string", enum = { "x", "y" } }
+local scale = { type = "string", enum = { "linear", "log10" } }
+local function limits(axis_name)
+  return { type = "array", items = { type = "number" }, minItems = 2, maxItems = 2,
+    description = axis_name .. " limits [low,high] for line, scatter or stairs." }
+end
 
 local function tool_schema(config)
   return {
@@ -26,12 +19,12 @@ local function tool_schema(config)
     properties = {
       kind = {
         type = "string",
-        enum = { "bar", "stacked", "diverging", "column", "stacked_column", "line", "scatter", "sparkline", "histogram" },
+        enum = require("straps_chartifier.render").KINDS,
         description = "Chart kind.",
       },
       title = { type = "string", description = "Title shown in the winbar and as the first line." },
       labels = { type = "array", items = { type = "string" },
-        description = "One label per data point, in drawing order. Not used by histogram or scatter." },
+        description = "One label per categorical data point; heatmap labels its rows. Omit for scatter, histogram, boxplot and timeline." },
       series = {
         type = "array",
         items = {
@@ -40,25 +33,52 @@ local function tool_schema(config)
             name = { type = "string", description = "Series name, printed in the legend." },
             values = { type = "array", items = { type = "number" }, description = "One value per label." },
             x = { type = "array", items = { type = "number" },
-              description = "scatter only: one x per value." },
+              description = "One x per value. Required for scatter, optional for line and stairs." },
+            unit = { type = "string", description = "Unit for this pane when small_multiples is true." },
           },
           required = { "values" },
         },
-        description = "One or more series. Every values array must be as long as labels.",
+        description = "Direct data, exclusive with source. Boxplot groups and histogram samples do not need labels.",
       },
       unit = { type = "string", description = "Unit suffix for printed values, e.g. 'ms', 'KB', '%'." },
-      x_unit = { type = "string", description = "scatter only: unit suffix for the x axis ends." },
+      x_unit = { type = "string", description = "Unit for the numeric x axis of line, scatter and stairs." },
       sort = { type = "string", enum = { "none", "asc", "desc" },
-        description = "Sort labels by the first series, or by the row total for stacked kinds;"
-          .. " not for histogram or scatter." },
+        description = "Sort categorical labels by the first series, or the total for stacked kinds. Omit for stairs and special kinds." },
       bins = { type = "integer", description = "Histogram bin count (default 10)." },
       width = { type = "integer", description = ("Chart width in cells, 20 to %d (default: the chart window's"
         .. " text width, at most %d)."):format(config.max_width, config.max_width) },
       height = { type = "integer", description = ("Plot height in rows, 1 to 40, for column, stacked_column,"
-        .. " line and scatter (default %d)."):format(config.height) },
+        .. " line, scatter and stairs (default %d)."):format(config.height) },
+      source = { type = "object", required = { "format", "values" }, properties = {
+        format = { type = "string", enum = { "csv", "json" }, description = "CSV with a header or a JSON array of row objects." },
+        path = { type = "string", description = "Regular file path; a loaded file buffer takes precedence." },
+        bufnr = { type = "integer", description = "Loaded buffer number, exclusive with path." },
+        start_line = { type = "integer", description = "First line of a buffer range, inclusive, 1-based." },
+        end_line = { type = "integer", description = "Last line of a buffer range, inclusive, 1-based." },
+        label = { type = "string", description = "Categorical label column." },
+        values = { type = "array", items = { type = "string" }, description = "Numeric columns, one per series." },
+        x = { type = "string", description = "Numeric x column for scatter or numeric-x line/stairs." },
+      }, description = "CSV/JSON source in place of direct series and labels; max 1 MiB, 10,000 rows and 100 value columns." },
+      xlim = limits("X"), ylim = limits("Y"), xscale = scale, yscale = scale,
+      zero_y = { type = "boolean", description = "Include zero on the line/scatter/stairs y axis." },
+      ticks = { type = "integer", minimum = 2, maximum = 10, description = "Requested tick count on cartesian axes." },
+      grid = { type = "boolean", description = "Draw a cartesian tick grid." },
+      style = { type = "string", enum = { "braille", "block", "ascii" }, description = "Line, scatter and stairs drawing style." },
+      references = { type = "array", items = { type = "object", required = { "axis", "value" }, properties = {
+        axis = axis, value = { type = "number" }, label = { type = "string" },
+      } }, description = "Cartesian reference lines in data coordinates." },
+      annotations = { type = "array", items = { type = "object", required = { "x", "y", "text" }, properties = {
+        x = { type = "number" }, y = { type = "number" }, text = { type = "string" },
+      } }, description = "Cartesian labels at data coordinates." },
+      spans = { type = "array", items = { type = "object", required = { "label", "start", "finish" }, properties = {
+        label = { type = "string" }, start = { type = "number" }, finish = { type = "number" },
+      } }, description = "Timeline spans with 0 <= start <= finish; one row per span." },
+      small_multiples = { type = "boolean", description = "Draw each categorical series in its own pane with the same label order." },
+      chart_id = { type = "string", description = "ID returned when the chart opened; omit kind when updating." },
+      update = { type = "string", enum = { "add_series", "append_points" },
+        description = "Update a same-session chart. Provide new series or point batches; append new labels for a labeled chart." },
       split = { type = "string", enum = { "vertical", "horizontal" }, description = "Split direction." },
     },
-    required = { "kind", "series" },
   }
 end
 
@@ -98,8 +118,8 @@ function M.register_tool(define, config)
     name = "fn.chartifier_render",
     kind = "fn",
     doc = "Draw a normalized chart spec."
-      .. " (spec) -> { lines = string[], spans = { row, col_start, col_end, group }[] }."
-      .. " Rows and byte columns are 0-based, col_end exclusive, as nvim_buf_set_extmark takes them.",
+      .. " (spec) -> { lines = string[], spans = { row, col_start, col_end, group }[], regions? = { row, col_start, col_end, text, label? }[] }."
+      .. " Rows and byte columns are 0-based, col_end exclusive. Regions describe original data for cursor inspection.",
     source = RENDER_SRC,
   })
   define({

@@ -13,19 +13,88 @@ prompt_layer (boolean, true), split (vertical or horizontal, vertical).
 Call setup after Straps setup so the prompt section registers after core layers.
 
 *straps-chartifier-commands*
-This plugin defines no Ex commands. Use the agent tool or Lua show_chart().
-Chart buffers use the strapschart filetype and replace a chart in the current tab.
+This plugin defines no Ex commands. Use the agent tool or the module's Lua
+show_chart() function. A new chart reuses the chart split in the current tab
+or opens one if none is visible. Chartifier keeps up to 20 listed scratch
+buffers (filetype strapschart). Use :ls and :buffer {number} to revisit them.
+Press g? in a chart for the key reference.
+Move the cursor onto a plotted datum to see its original value below the
+chart row. The inspector lists overlapping marks in order. Press gf or
+<Enter> to open the first valid local file or file:line label at the cursor.
+Relative paths use the chart's original working directory.
 
 *straps-chartifier-tools* *tool.show_chart*
-show_chart{ kind, labels?, series, title?, unit?, x_unit?, sort?, bins?,
-            width?, height?, split? }
-series contains {name?, values, x?} records. Most kinds require one label per
-value. scatter needs x per value; histogram takes one series of raw samples.
-Kinds: bar, stacked, diverging, column, stacked_column, line, scatter,
-sparkline, histogram. bar, stacked, column and stacked_column require
-nonnegative values. diverging takes one series. Other kinds allow signed values.
-width clamps to 20..max_width; height clamps to 1..40. The tool uses the read
-capability. Invalid input returns "show_chart: <reason>" without drawing.
+A new chart needs kind and data. Pass series with {name?, values, x?}
+records and one label per value for categorical charts. bar, stacked,
+column and stacked_column require nonnegative values. diverging takes
+exactly one series. sparkline draws one row per series. histogram bins a
+single array of raw samples (bins defaults to 10); omit labels.
+
+line connects points. scatter requires an x array per series; omit labels.
+stairs holds each value until the next x coordinate. For line and stairs,
+pass labels for an ordered axis or supply x for every series. With numeric
+x, labels are optional and stairs requires nondecreasing x.
+
+boxplot draws a distribution per series on a shared axis. Supply nonempty
+sample arrays (lengths may differ) and omit labels. heatmap uses labels
+for rows and series for columns, with one value per row in each series.
+timeline takes spans with {label, start, finish} and 0 <= start <= finish.
+Omit series and labels for timeline.
+
+Optional fields include title, unit, split, width and height. width clamps
+to 20..max_width; height clamps to 1..40. The result reports a clamp. sort
+orders supported categorical charts by the first series, or by the total
+for stacked kinds. Invalid input returns "show_chart: <reason>" without
+replacing the chart.
+
+The ordinary Straps confirmation gate treats show_chart as read. Straps
+contextual authorization currently denies show_chart before rendering or
+reading source data, even for literal input.
+
+*straps-chartifier-source*
+Use source instead of series and labels. Supply format (csv or json),
+values (one numeric column name per series), and either a regular file
+path or a loaded bufnr. For categorical data, supply label. For scatter or
+numeric-x line and stairs, supply x. Omit label for boxplot and histogram.
+A histogram takes one value column. A timeline takes spans only. CSV
+requires a header with unique names. JSON requires an array of row objects
+and actual numbers in the numeric columns.
+
+A loaded buffer matching path takes precedence over the file on disk.
+start_line and end_line set inclusive 1-based bounds on a loaded buffer.
+Omit either bound to use the start or end of the buffer. Include the CSV
+header or the complete JSON array in the range. Source limits are 1 MiB,
+10,000 data rows and 100 value columns.
+
+To chart command output, run the command separately under the normal
+execution gate and save CSV or JSON to a file. Call show_chart with the
+file as source.path. Verify the source and row count in the result and
+chart. Direct command execution from show_chart is deferred.
+
+*straps-chartifier-axes*
+line, scatter and stairs accept xlim and ylim (increasing [low, high]
+pairs), xscale and yscale (linear by default, or log10), zero_y, ticks
+(requested count, 2..10), grid, and style (braille, block or ascii). Log
+axes need positive coordinates and bounds; log x needs numeric x. zero_y
+requires linear y and an explicit ylim that includes zero, if supplied.
+Pass unit and x_unit for axis units. references adds lines from
+{axis, value, label?} records; annotations places {x, y, text} at data
+coordinates. Without numeric x, x coordinates are 1-based label positions.
+
+Use small_multiples for 2..12 categorical series in bar, stacked,
+column, stacked_column, line, stairs or sparkline. Each series has its
+own pane and can supply a unit. Label order stays the same across panes.
+
+*straps-chartifier-updates*
+A new chart returns chart_id. Use it in the same session to redraw the
+chart in place, even if the buffer is hidden. Supply update and series;
+omit kind, source and other chart options. add_series adds complete
+series using the existing labels. append_points takes one {values, x?}
+batch per existing series, in order. Match the existing x format and
+supply new labels when the original chart has labels. Updates use the
+stored data, and the kind's validation still applies. Timeline does not
+support updates. Evicted or deleted charts cannot be updated.
+
 fn.chartifier_render, fn.system_prompt_layer.chartifier and skill.charting
 are registered defaults; user redefinitions remain in effect.
 

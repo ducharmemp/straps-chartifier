@@ -63,31 +63,31 @@ describe("tool.show_chart", function()
   it("opens a chart split and reports kind, title, counts and lines", function()
     local before = #chart_wins()
     local result = registry.call("tool.show_chart", INPUT)
-    assert.equals("opened a bar chart — Hits (2 labels, 1 series, 3 lines)", result)
+    assert.matches("^opened a bar chart — Hits %(2 labels, 1 series, 3 lines%); chart_id=%d+$", result)
     assert.equals(before + 1, #chart_wins())
     local b = vim.api.nvim_win_get_buf(chart_wins()[1])
     local lines = vim.api.nvim_buf_get_lines(b, 0, -1, false)
     assert.equals("Hits", lines[1])
     assert.matches("^a │" .. ("█"):rep(10) .. ".* 3 ms$", lines[2])
-    assert.equals("Hits", vim.wo[chart_wins()[1]].winbar)
+    assert.equals("Hits %=g? keys", vim.wo[chart_wins()[1]].winbar)
   end)
 
   it("reports histogram bins and omits the title segment when there is none", function()
     local result = registry.call("tool.show_chart",
       { kind = "histogram", bins = 3, series = { { values = { 1, 2, 3 } } } })
-    assert.equals("opened a histogram chart (3 bins, 1 series, 3 lines)", result)
+    assert.matches("^opened a histogram chart %(3 bins, 1 series, 3 lines%); chart_id=%d+$", result)
   end)
 
   it("reports scatter points across series", function()
     local result = registry.call("tool.show_chart", { kind = "scatter", height = 2,
       series = { { x = { 1, 2 }, values = { 1, 2 } }, { x = { 3 }, values = { 3 } } } })
-    assert.equals("opened a scatter chart (3 points, 2 series, 5 lines)", result)
+    assert.matches("^opened a scatter chart %(3 points, 2 series, 5 lines%); chart_id=%d+$", result)
   end)
 
   it("returns an error string for bad input and opens nothing", function()
     local before = #chart_wins()
     assert.equals("show_chart: kind must be one of bar, stacked, diverging, column, stacked_column, line, scatter,"
-      .. " sparkline, histogram (got pie)",
+      .. " sparkline, histogram, stairs, boxplot, heatmap, timeline (got pie)",
       registry.call("tool.show_chart", { kind = "pie", labels = { "a" }, series = { { values = { 1 } } } }))
     assert.equals("show_chart: series[1] has 1 values but there are 2 labels",
       registry.call("tool.show_chart", { kind = "bar", labels = { "a", "b" }, series = { { values = { 1 } } } }))
@@ -132,7 +132,7 @@ describe("tool.show_chart", function()
       source = [[return function(spec) return { lines = { "custom " .. spec.kind }, spans = {} } end]],
     }, { scope = "global" })
     local result = registry.call("tool.show_chart", INPUT)
-    assert.equals("opened a bar chart — Hits (2 labels, 1 series, 1 lines)", result)
+    assert.matches("^opened a bar chart — Hits %(2 labels, 1 series, 1 lines%); chart_id=%d+$", result)
     local b = vim.api.nvim_win_get_buf(chart_wins()[1])
     assert.same({ "custom bar" }, vim.api.nvim_buf_get_lines(b, 0, -1, false))
     registry.define({
@@ -148,6 +148,65 @@ describe("tool.show_chart", function()
       kind = "fn",
       source = [[return function(spec) return require("straps_chartifier.render").render(spec) end]],
     }, { scope = "global" })
+  end)
+end)
+
+describe("chart data and updates", function()
+  after_each(close_charts)
+
+  it("uses live buffer data and leaves the chart alone when a source is malformed", function()
+    local data = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_lines(data, 0, -1, false, { "irrelevant", "step,ms", "parse,7.25" })
+    local input = { kind = "bar", source = { format = "csv", bufnr = data, start_line = 2, end_line = 3,
+      label = "step", values = { "ms" } } }
+    assert.matches("buffer " .. data .. ":2%-3 %(1 rows%)", chartifier.show_chart(input))
+    local win = chart_wins()[1]
+    local buf = vim.api.nvim_win_get_buf(win)
+    local before = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    assert.matches("7%.25$", before[2])
+    vim.api.nvim_buf_set_lines(data, 2, 3, false, { "parse,bad" })
+    assert.matches("^show_chart: .*finite number", chartifier.show_chart(input))
+    assert.equals(buf, vim.api.nvim_win_get_buf(win))
+    assert.same(before, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+    vim.api.nvim_buf_delete(data, { force = true })
+  end)
+
+  it("updates a hidden chart in its owner session and refuses invalid batches without changing it", function()
+    local owner, other = vim.api.nvim_create_buf(false, true), vim.api.nvim_create_buf(false, true)
+    local ctx = { bufnr = owner }
+    local id = chartifier.show_chart(INPUT, ctx):match("chart_id=(%d+)")
+    local win = chart_wins()[1]
+    local original = vim.api.nvim_win_get_buf(win)
+    chartifier.show_chart(INPUT, ctx)
+    local visible = vim.api.nvim_win_get_buf(win)
+    local request = { chart_id = id, update = "add_series", series = { { name = "y", values = { 9, 4 } } } }
+    assert.matches("unknown chart_id", chartifier.show_chart(request, { bufnr = other }))
+    assert.matches("unknown chart_id", chartifier.show_chart(request))
+    assert.matches("^updated a bar chart", chartifier.show_chart(request, ctx))
+    assert.equals(visible, vim.api.nvim_win_get_buf(win))
+    local before = vim.api.nvim_buf_get_lines(original, 0, -1, false)
+    assert.matches(" 9 ms", table.concat(before, "\n"))
+    request = { chart_id = id, update = "append_points", labels = { "c" }, series = { { values = { 8 } } } }
+    assert.matches("one batch per existing series", chartifier.show_chart(request, ctx))
+    assert.same(before, vim.api.nvim_buf_get_lines(original, 0, -1, false))
+    request.series[2] = { values = { 2 } }
+    assert.matches("3 labels, 2 series", chartifier.show_chart(request, ctx))
+    vim.api.nvim_buf_delete(owner, { force = true })
+    assert.matches("unknown chart_id", chartifier.show_chart(request, { bufnr = other }))
+    vim.api.nvim_buf_delete(other, { force = true })
+  end)
+
+  it("draws separate metric units and the same label order in small multiples", function()
+    local render = require("straps_chartifier.render")
+    local spec = assert(render.normalize({ kind = "bar", title = "Build", small_multiples = true, sort = "desc",
+      labels = { "α", "β" }, series = { { name = "Time", values = { 1, 2 }, unit = "ms" },
+        { name = "Size", values = { 99, 4 }, unit = "KB" } } }))
+    local drawn = assert(render.render(spec))
+    assert.same({ "Build", "Time", "Size" }, { drawn.lines[1], drawn.lines[3], drawn.lines[7] })
+    assert.matches("^β .*2 ms$", drawn.lines[4])
+    assert.matches("^β .*4 KB$", drawn.lines[8])
+    assert.equals(7, drawn.regions[3].row)
+    assert.equals("β", drawn.regions[3].label)
   end)
 end)
 
@@ -182,21 +241,21 @@ describe("chart window", function()
     assert.same({ first }, chart_wins())
     assert.equals(wins, #vim.api.nvim_list_wins())
     assert.equals("Second", vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(first), 0, 1, false)[1])
-    assert.is_false(vim.api.nvim_buf_is_valid(first_buf))
+    assert.is_true(vim.bo[first_buf].buflisted)
   end)
 
   it("escapes % in the winbar title", function()
     registry.call("tool.show_chart", vim.tbl_extend("force", INPUT, { title = "50% done" }))
-    assert.equals("50%% done", vim.wo[chart_wins()[1]].winbar)
+    assert.equals("50%% done %=g? keys", vim.wo[chart_wins()[1]].winbar)
   end)
 
-  it("reports a buffer name collision instead of opening an unnamed chart", function()
-    local blocker = vim.api.nvim_create_buf(true, false)
-    vim.api.nvim_buf_set_name(blocker, "straps://chart/Taken")
-    local result = registry.call("tool.show_chart", vim.tbl_extend("force", INPUT, { title = "Taken" }))
-    assert.matches("^show_chart: cannot name the chart buffer straps://chart/Taken", result)
-    assert.equals(0, #chart_wins())
-    vim.api.nvim_buf_delete(blocker, { force = true })
+  it("keeps names independent of titles", function()
+    registry.call("tool.show_chart", INPUT)
+    local first = vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(chart_wins()[1]))
+    registry.call("tool.show_chart", INPUT)
+    local second = vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(chart_wins()[1]))
+    assert.not_equals(first, second)
+    assert.is_nil(second:find("Hits", 1, true))
   end)
 end)
 
@@ -224,7 +283,8 @@ describe("status and setup", function()
     local schema = registry.get("tool.show_chart").input_schema.properties
     local function lines_for(kind, height)
       local input = { kind = kind, labels = { "a", "b" }, series = { { values = { 1, 2 } } }, height = height }
-      if kind == "histogram" then input.labels = nil end
+      if kind == "histogram" or kind == "boxplot" then input.labels = nil end
+      if kind == "timeline" then input.labels, input.series, input.spans = nil, nil, { { label = "a", start = 0, finish = 1 } } end
       if kind == "scatter" then input.labels, input.series = nil, { { x = { 1, 2 }, values = { 1, 2 } } } end
       return #render.render(assert(render.normalize(input, chartifier.config))).lines
     end
@@ -233,7 +293,7 @@ describe("status and setup", function()
       if lines_for(kind, 2) ~= lines_for(kind, 5) then uses[#uses + 1] = kind end
       if schema.height.description:find("[ ,]" .. kind .. "[ ,]") then described[#described + 1] = kind end
     end
-    assert.same({ "column", "stacked_column", "line", "scatter" }, uses)
+    assert.same({ "column", "stacked_column", "line", "scatter", "stairs" }, uses)
     assert.same(uses, described)
     local readme = table.concat(vim.fn.readfile(H.root .. "/README.md"), "\n")
     local row = readme:match("\n| `height` |[^\n]*")
@@ -251,7 +311,8 @@ describe("tool schema", function()
       if t.name == "show_chart" then found = t end
     end
     assert.is_not_nil(found)
-    assert.same({ "kind", "series" }, found.input_schema.required)
+    assert.is_nil(found.input_schema.required)
+    assert.same({ "format", "values" }, found.input_schema.properties.source.required)
     assert.equals("object", found.input_schema.properties.series.items.type)
     assert.same({ "values" }, found.input_schema.properties.series.items.required)
   end)

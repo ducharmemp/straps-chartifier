@@ -1,6 +1,9 @@
 local M = {}
 
-M.KINDS = { "bar", "stacked", "diverging", "column", "stacked_column", "line", "scatter", "sparkline", "histogram" }
+M.KINDS = { "bar", "stacked", "diverging", "column", "stacked_column", "line", "scatter", "sparkline", "histogram",
+  "stairs", "boxplot", "heatmap", "timeline" }
+local CARTESIAN = { line = true, scatter = true, stairs = true }
+local EXTRA = { boxplot = true, heatmap = true, timeline = true }
 
 local KIND_SET = {}
 for _, k in ipairs(M.KINDS) do KIND_SET[k] = true end
@@ -9,11 +12,19 @@ local LOWER = { "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█" }
 local LEFT = { "▏", "▎", "▍", "▌", "▋", "▊", "▉" }
 local HALF_RIGHT = "▐"
 local FULL = "█"
-local BRAILLE_BITS = { { 0x01, 0x02, 0x04, 0x40 }, { 0x08, 0x10, 0x20, 0x80 } }
 local SERIES_GROUPS = 8
 
-local function utf8_char(cp)
-  return string.char(0xE0 + math.floor(cp / 0x1000), 0x80 + math.floor(cp / 0x40) % 0x40, 0x80 + cp % 0x40)
+local function finite(v)
+  return type(v) == "number" and v == v and v < math.huge and v > -math.huge
+end
+
+local function text(v)
+  return type(v) == "string" and not v:find("[%z\r\n]")
+end
+
+function M.exact_number(v)
+  local short = tostring(v)
+  return tonumber(short) == v and short or string.format("%.17g", v)
 end
 
 local function dwidth(s)
@@ -104,32 +115,58 @@ function M.normalize(input, config)
   config = config or {}
   local max_bars = config.max_bars or 60
   if type(input) ~= "table" then return nil, "input must be an object" end
-  if type(input.kind) ~= "string" or not KIND_SET[input.kind] then
-    return nil, ("kind must be one of %s (got %s)"):format(table.concat(M.KINDS, ", "), tostring(input.kind))
+  local kind = input.kind
+  if type(kind) ~= "string" or not KIND_SET[kind] then
+    return nil, ("kind must be one of %s (got %s)"):format(table.concat(M.KINDS, ", "), tostring(kind))
   end
-  if type(input.series) ~= "table" or #input.series == 0 then
+  for _, key in ipairs({ "title", "unit", "x_unit" }) do
+    if input[key] ~= nil and not text(input[key]) then return nil, key .. " must be single-line text" end
+  end
+  if kind ~= "timeline" and (type(input.series) ~= "table" or not vim.islist(input.series) or #input.series == 0) then
     return nil, "series must be a non-empty array of { name, values }"
   end
-  local series = {}
-  for i, s in ipairs(input.series) do
-    if type(s) ~= "table" or type(s.values) ~= "table" then
+  if kind == "timeline" and input.series ~= nil then return nil, "timeline takes spans instead of series" end
+  if kind ~= "timeline" and input.spans ~= nil then return nil, "spans are only used by timeline" end
+  local series, numeric_x, ordinal_x = {}, false, false
+  for i, s in ipairs(input.series or {}) do
+    if type(s) ~= "table" or type(s.values) ~= "table" or not vim.islist(s.values) then
       return nil, ("series[%d] must be an object with a values array"):format(i)
     end
+    if s.name ~= nil and not text(s.name) then return nil, ("series[%d].name must be single-line text"):format(i) end
+    if s.unit ~= nil and (input.small_multiples ~= true or not text(s.unit)) then
+      return nil, ("series[%d].unit must be single-line text and is only used by small_multiples"):format(i)
+    end
     local values = {}
-    for j = 1, #s.values do
-      local v = s.values[j]
-      if type(v) ~= "number" or v ~= v or v == math.huge or v == -math.huge then
-        return nil, ("series[%d].values[%d] is %s, expected a finite number"):format(i, j, vim.inspect(v))
-      end
+    for j, v in ipairs(s.values) do
+      if not finite(v) then return nil, ("series[%d].values[%d] is %s, expected a finite number"):format(i, j, vim.inspect(v)) end
       values[j] = v
     end
-    series[i] = { name = type(s.name) == "string" and s.name ~= "" and s.name or ("series " .. i), values = values }
+    local ser = { name = s.name and s.name ~= "" and s.name or ("series " .. i), values = values, unit = s.unit }
+    if s.x ~= nil or kind == "scatter" then
+      if not CARTESIAN[kind] then return nil, "x arrays are only used by line, scatter and stairs" end
+      if type(s.x) ~= "table" or not vim.islist(s.x) or #s.x ~= #values then
+        return nil, ("series[%d] needs an x array as long as values%s"):format(i,
+          kind == "scatter" and " (scatter plots x against values)" or "")
+      end
+      if #s.x == 0 then return nil, ("series[%d] has no points"):format(i) end
+      ser.x = {}
+      for j, v in ipairs(s.x) do
+        if not finite(v) then return nil, ("series[%d].x[%d] is %s, expected a finite number"):format(i, j, vim.inspect(v)) end
+        if kind == "stairs" and j > 1 and v < s.x[j - 1] then return nil, "stairs requires nondecreasing x" end
+        ser.x[j] = v
+      end
+      numeric_x = true
+    else
+      ordinal_x = true
+    end
+    series[i] = ser
   end
+  if numeric_x and ordinal_x then return nil, "provide x arrays for every series or none" end
   local spec = {
-    kind = input.kind,
-    series = series,
-    title = type(input.title) == "string" and input.title ~= "" and input.title or nil,
-    unit = type(input.unit) == "string" and input.unit ~= "" and input.unit or nil,
+    kind = kind, series = series, numeric_x = numeric_x,
+    title = input.title ~= "" and input.title or nil,
+    unit = input.unit ~= "" and input.unit or nil,
+    x_unit = input.x_unit ~= "" and input.x_unit or nil,
     width = clamp_int(input.width, 20, config.max_width or 100, config.max_width or 100),
     height = clamp_int(input.height, 1, 40, config.height or 8),
     split = (input.split == "vertical" or input.split == "horizontal") and input.split or nil,
@@ -142,46 +179,50 @@ function M.normalize(input, config)
       spec.notes[#spec.notes + 1] = ("%s clamped to %d"):format(key, spec[key])
     end
   end
-  if input.split ~= nil and spec.split == nil then
-    return nil, "split must be \"vertical\" or \"horizontal\""
+  if input.split ~= nil and spec.split == nil then return nil, 'split must be "vertical" or "horizontal"' end
+  local sort = input.sort
+  if sort ~= nil and sort ~= "none" and sort ~= "asc" and sort ~= "desc" then
+    return nil, 'sort must be "none", "asc" or "desc"'
   end
-  if spec.kind == "histogram" then
+  local sorted = sort == "asc" or sort == "desc"
+  if sorted and (numeric_x or kind == "stairs" or EXTRA[kind] or kind == "histogram") then
+    return nil, "sort is not supported for this chart"
+  end
+  if input.small_multiples ~= nil and type(input.small_multiples) ~= "boolean" then return nil, "small_multiples must be boolean" end
+  if input.small_multiples then
+    if numeric_x or EXTRA[kind] or kind == "diverging" or kind == "histogram" or #series < 2 or #series > 12 then
+      return nil, "small_multiples needs 2 to 12 categorical series of a supported kind"
+    end
+    spec.small_multiples = true
+  end
+  local function validate_axes()
+    local ok, err = require("straps_chartifier.cartesian").validate(spec, input)
+    if not ok then return nil, err end
+    return spec
+  end
+  if EXTRA[kind] then
+    local ok, err = validate_axes()
+    if not ok then return nil, err end
+    return require("straps_chartifier.extra").normalize(spec, input, config)
+  end
+  if kind == "histogram" then
     if #series > 1 then return nil, "histogram takes exactly one series of raw samples" end
     if #series[1].values == 0 then return nil, "histogram needs at least one sample" end
-    spec.bins = clamp_int(input.bins, 1, max_bars, 10)
-    return spec
+    spec.bins = clamp_int(input.bins, 1, max_bars, math.min(10, max_bars))
+    return validate_axes()
   end
-  if spec.kind == "scatter" then
-    for i, s in ipairs(input.series) do
-      if type(s.x) ~= "table" or #s.x ~= #series[i].values then
-        return nil, ("series[%d] needs an x array as long as values (scatter plots x against values)"):format(i)
-      end
-      local xs = {}
-      for j = 1, #s.x do
-        local v = s.x[j]
-        if type(v) ~= "number" or v ~= v or v == math.huge or v == -math.huge then
-          return nil, ("series[%d].x[%d] is %s, expected a finite number"):format(i, j, vim.inspect(v))
-        end
-        xs[j] = v
-      end
-      if #xs == 0 then return nil, ("series[%d] has no points"):format(i) end
-      series[i].x = xs
-    end
-    spec.x_unit = type(input.x_unit) == "string" and input.x_unit ~= "" and input.x_unit or nil
-    return spec
-  end
-  if type(input.labels) ~= "table" or #input.labels == 0 then
+  if numeric_x and (input.labels == nil or kind == "scatter") then return validate_axes() end
+  if type(input.labels) ~= "table" or not vim.islist(input.labels) or #input.labels == 0 then
     return nil, "labels must be a non-empty array of strings, one per data point"
   end
   if #input.labels > max_bars then
-    return nil, ("%d labels exceed max_bars=%d; aggregate the data or raise max_bars")
-      :format(#input.labels, max_bars)
+    return nil, ("%d labels exceed max_bars=%d; aggregate the data or raise max_bars"):format(#input.labels, max_bars)
   end
   local labels = {}
-  for i = 1, #input.labels do
-    local l = input.labels[i]
-    if type(l) ~= "string" then return nil, ("labels[%d] is %s, expected a string"):format(i, type(l)) end
-    labels[i] = l
+  for i, label in ipairs(input.labels) do
+    if type(label) ~= "string" then return nil, ("labels[%d] is %s, expected a string"):format(i, type(label)) end
+    if not text(label) then return nil, ("labels[%d] must be single-line text"):format(i) end
+    labels[i] = label
   end
   spec.labels = labels
   for i, s in ipairs(series) do
@@ -189,29 +230,24 @@ function M.normalize(input, config)
       return nil, ("series[%d] has %d values but there are %d labels"):format(i, #s.values, #labels)
     end
   end
-  if spec.kind == "bar" or spec.kind == "stacked" or spec.kind == "column" or spec.kind == "stacked_column" then
+  if kind == "bar" or kind == "stacked" or kind == "column" or kind == "stacked_column" then
     local lo = extremes(series)
     if lo < 0 then
       return nil, ("%s charts take values >= 0 (found %s); use diverging, line or sparkline for negative data")
-        :format(spec.kind, M.format_number(lo))
+        :format(kind, M.format_number(lo))
     end
   end
-  if spec.kind == "diverging" and #series > 1 then
-    return nil, "diverging takes exactly one series; pass the delta per label"
-  end
-  if input.sort ~= nil and input.sort ~= "none" then
-    if input.sort ~= "asc" and input.sort ~= "desc" then
-      return nil, "sort must be \"none\", \"asc\" or \"desc\""
-    end
-    local stacked = spec.kind == "stacked" or spec.kind == "stacked_column"
+  if kind == "diverging" and #series > 1 then return nil, "diverging takes exactly one series; pass the delta per label" end
+  if sorted then
+    local stacked = kind == "stacked" or kind == "stacked_column"
     local key = stacked and row_totals(series, #labels) or series[1].values
-    apply_order(spec, sorted_order(key, input.sort))
+    apply_order(spec, sorted_order(key, sort))
   end
-  return spec
+  return validate_axes()
 end
 
 local function new_output()
-  return { lines = {}, spans = {} }
+  return { lines = {}, spans = {}, regions = {} }
 end
 
 local function add_line(out, line, spans)
@@ -220,6 +256,18 @@ local function add_line(out, line, spans)
   for _, sp in ipairs(spans or {}) do
     out.spans[#out.spans + 1] = { row = row, col_start = sp[1], col_end = sp[2], group = sp[3] }
   end
+end
+
+local function region(out, first, last, label, text_value)
+  if last > first then
+    out.regions[#out.regions + 1] = { row = #out.lines - 1, col_start = first, col_end = last, label = label, text = text_value }
+  end
+end
+
+local function datum(out, first, last, label, series, value, unit)
+  local value_text = M.exact_number(value)
+  if unit then value_text = value_text .. (unit:match("^%a") and " " or "") .. unit end
+  region(out, first, last, label, label .. " · " .. series .. ": " .. value_text)
 end
 
 local function add_legend(out, series)
@@ -259,13 +307,13 @@ local function render_bar(out, spec)
   local rows = {}
   if #series == 1 then
     for i, label in ipairs(labels) do
-      rows[#rows + 1] = { label = label, value = series[1].values[i], series = 1 }
+      rows[#rows + 1] = { label = label, value = series[1].values[i], series = 1, category = label }
     end
   else
     for i, label in ipairs(labels) do
       rows[#rows + 1] = { label = label }
       for s, ser in ipairs(series) do
-        rows[#rows + 1] = { label = "  " .. ser.name, value = ser.values[i], series = s }
+        rows[#rows + 1] = { label = "  " .. ser.name, value = ser.values[i], series = s, category = label }
       end
     end
   end
@@ -281,6 +329,7 @@ local function render_bar(out, spec)
   for _, r in ipairs(rows) do
     if not r.value then
       add_line(out, r.label)
+      region(out, 0, #r.label, r.label, r.label)
     else
       local bar, cells = hbar(r.value, max, barw)
       local prefix = pad_right(r.label, labelw) .. " │"
@@ -288,6 +337,7 @@ local function render_bar(out, spec)
       local spans = {}
       if #bar > 0 then spans[1] = { #prefix, #prefix + #bar, M.series_group(r.series) } end
       add_line(out, line, spans)
+      datum(out, 0, #line, r.category, series[r.series].name, r.value, unit)
     end
   end
   add_legend(out, series)
@@ -310,7 +360,7 @@ local function render_stacked(out, spec)
     local prefix = pad_right(label, labelw) .. " │"
     local parts, spans, col, cells, cum = { prefix }, {}, #prefix, 0, 0
     local total_eighths = max > 0 and round(totals[i] / max * barw * 8) or 0
-    local last = 0
+    local last, segments = 0, {}
     for s = #series, 1, -1 do
       if series[s].values[i] > 0 then
         last = s
@@ -333,6 +383,7 @@ local function render_stacked(out, spec)
         end
         if seg_cells > 0 then
           spans[#spans + 1] = { col, col + #segment, M.series_group(s) }
+          segments[#segments + 1] = { col, col + #segment, s }
           parts[#parts + 1] = segment
           col = col + #segment
           cells = cells + seg_cells
@@ -340,7 +391,14 @@ local function render_stacked(out, spec)
       end
     end
     parts[#parts + 1] = string.rep(" ", math.max(0, barw - cells)) .. " " .. texts[i]
-    add_line(out, table.concat(parts), spans)
+    local line = table.concat(parts)
+    add_line(out, line, spans)
+    for _, seg in ipairs(segments) do
+      local ser = series[seg[3]]
+      datum(out, seg[1], seg[2], label, ser.name, ser.values[i], unit)
+    end
+    datum(out, 0, #prefix, label, "total", totals[i], unit)
+    datum(out, #line - #texts[i], #line, label, "total", totals[i], unit)
   end
   add_legend(out, series)
   return out
@@ -390,6 +448,7 @@ local function render_diverging(out, spec)
     spans[#spans + 1] = { axis_at, axis_at + #"│", "StrapsChartAxis" }
     if #right > 0 then spans[#spans + 1] = { axis_at + #"│", axis_at + #"│" + #right, "StrapsChartPositive" } end
     add_line(out, line, spans)
+    datum(out, 0, #line, label, spec.series[1].name, v, unit)
   end
   return out
 end
@@ -494,17 +553,26 @@ local function render_column(out, spec)
     local gutter_text = k == height - 1 and top or (k == 0 and "0" or "")
     local prefix = pad_left(gutter_text, gutter) .. "│"
     local parts, spans, col = { prefix }, {}, #prefix
+    local points = {}
     for i = 1, nlabels do
       if stacked then
         local cell, owner = stacked_cell(bounds[i], k)
         local text = (cell or " "):rep(cw)
-        if cell then spans[#spans + 1] = { col, col + #text, M.series_group(owner) } end
+        if cell then
+          spans[#spans + 1] = { col, col + #text, M.series_group(owner) }
+          for s, bound in ipairs(bounds[i]) do
+            if bound.hi > math.max(bound.lo, k * 8) and bound.lo < (k + 1) * 8 then
+              points[#points + 1] = { col, col + #text, labels[i], series[s].name, series[s].values[i] }
+            end
+          end
+        end
         parts[#parts + 1] = text
         col = col + #text
       else
         for s = 1, nseries do
           local cell = column_cell(eighths[s][i], k)
           local text = (cell or " "):rep(cw)
+          if cell or k == 0 then points[#points + 1] = { col, col + #text, labels[i], series[s].name, series[s].values[i] } end
           if cell then spans[#spans + 1] = { col, col + #text, M.series_group(s) } end
           parts[#parts + 1] = text
           col = col + #text
@@ -514,6 +582,7 @@ local function render_column(out, spec)
       col = col + 1
     end
     add_line(out, table.concat(parts), spans)
+    for _, p in ipairs(points) do datum(out, p[1], p[2], p[3], p[4], p[5], unit) end
   end
   local axis = string.rep(" ", gutter) .. "└" .. string.rep("─", gw * nlabels)
   add_line(out, axis, { { gutter, #axis, "StrapsChartAxis" } })
@@ -531,150 +600,10 @@ local function render_column(out, spec)
     label_row(out, gutter, positions, gw * nlabels, numbers)
     local numw = #tostring(nlabels)
     for i, l in ipairs(labels) do
-      add_line(out, pad_left(tostring(i), numw) .. "  " .. l)
+      local prefix = pad_left(tostring(i), numw) .. "  "
+      add_line(out, prefix .. l)
+      region(out, #prefix, #prefix + #l, l, l)
     end
-  end
-  add_legend(out, series)
-  return out
-end
-
-local function plot_line(grid, x0, y0, x1, y1, owner)
-  local dx, dy = math.abs(x1 - x0), -math.abs(y1 - y0)
-  local sx, sy = x0 < x1 and 1 or -1, y0 < y1 and 1 or -1
-  local err = dx + dy
-  while true do
-    grid[y0][x0] = owner
-    if x0 == x1 and y0 == y1 then break end
-    local e2 = 2 * err
-    if e2 >= dy then
-      err = err + dy
-      x0 = x0 + sx
-    end
-    if e2 <= dx then
-      err = err + dx
-      y0 = y0 + sy
-    end
-  end
-end
-
-local function y_range(lo, hi)
-  if lo == hi then return lo - 1, hi + 1 end
-  return lo, hi
-end
-
-local function braille_grid(W, height)
-  local grid = {}
-  for y = 0, height * 4 - 1 do grid[y] = {} end
-  return grid
-end
-
-local function emit_braille(out, grid, W, height, gutter, top, bottom)
-  for r = 0, height - 1 do
-    local gutter_text = r == 0 and top or (r == height - 1 and bottom or "")
-    local prefix = pad_left(gutter_text, gutter) .. "│"
-    local parts, spans, col = { prefix }, {}, #prefix
-    local open
-    for c = 0, W - 1 do
-      local bits, owner = 0, nil
-      for dx = 0, 1 do
-        for dy = 0, 3 do
-          local s = grid[r * 4 + dy][c * 2 + dx]
-          if s then
-            bits = bits + BRAILLE_BITS[dx + 1][dy + 1]
-            owner = s
-          end
-        end
-      end
-      local text = bits > 0 and utf8_char(0x2800 + bits) or " "
-      if owner then
-        if open and open.owner == owner then
-          open.col_end = col + #text
-        else
-          open = { col, col + #text, owner = owner, col_end = col + #text }
-          spans[#spans + 1] = open
-        end
-      else
-        open = nil
-      end
-      parts[#parts + 1] = text
-      col = col + #text
-    end
-    for _, sp in ipairs(spans) do
-      sp[2] = sp.col_end
-      sp[3] = M.series_group(sp.owner)
-    end
-    add_line(out, table.concat(parts), spans)
-  end
-  local axis = string.rep(" ", gutter) .. "└" .. string.rep("─", W)
-  add_line(out, axis, { { gutter, #axis, "StrapsChartAxis" } })
-end
-
-local function render_line(out, spec)
-  local series, labels, unit, height = spec.series, spec.labels, spec.unit, spec.height
-  local n = #labels
-  local lo, hi = y_range(extremes(series))
-  local top, bottom = M.with_unit(hi, unit), M.with_unit(lo, unit)
-  local gutter = math.max(dwidth(top), dwidth(bottom))
-  local W = math.max(2, spec.width - gutter - 1)
-  local dots_w, dots_h = W * 2, height * 4
-  local grid = braille_grid(W, height)
-  local cells = {}
-  for s, ser in ipairs(series) do
-    local px, py
-    for i, v in ipairs(ser.values) do
-      local x = n == 1 and 0 or round((i - 1) / (n - 1) * (dots_w - 1))
-      local y = round((hi - v) / (hi - lo) * (dots_h - 1))
-      if px then
-        plot_line(grid, px, py, x, y, s)
-      else
-        grid[y][x] = s
-      end
-      px, py = x, y
-      if s == 1 then cells[i] = math.floor(x / 2) end
-    end
-  end
-  emit_braille(out, grid, W, height, gutter, top, bottom)
-  label_row(out, gutter, cells, W, labels)
-  add_legend(out, series)
-  return out
-end
-
-local function x_extremes(series)
-  local lo, hi = math.huge, -math.huge
-  for _, s in ipairs(series) do
-    for _, v in ipairs(s.x) do
-      if v < lo then lo = v end
-      if v > hi then hi = v end
-    end
-  end
-  return lo, hi
-end
-
-local function render_scatter(out, spec)
-  local series, unit, height = spec.series, spec.unit, spec.height
-  local lo, hi = y_range(extremes(series))
-  local xlo, xhi = y_range(x_extremes(series))
-  local top, bottom = M.with_unit(hi, unit), M.with_unit(lo, unit)
-  local gutter = math.max(dwidth(top), dwidth(bottom))
-  local W = math.max(2, spec.width - gutter - 1)
-  local dots_w, dots_h = W * 2, height * 4
-  local grid = braille_grid(W, height)
-  for s, ser in ipairs(series) do
-    for i, v in ipairs(ser.values) do
-      local x = math.min(dots_w - 2, round((ser.x[i] - xlo) / (xhi - xlo) * (dots_w - 1)))
-      local y = math.min(dots_h - 2, round((hi - v) / (hi - lo) * (dots_h - 1)))
-      for dx = 0, 1 do
-        for dy = 0, 1 do grid[y + dy][x + dx] = s end
-      end
-    end
-  end
-  emit_braille(out, grid, W, height, gutter, top, bottom)
-  local left, right = M.with_unit(xlo, spec.x_unit), M.with_unit(xhi, spec.x_unit)
-  local gap = W - dwidth(left) - dwidth(right)
-  if gap >= 1 then
-    add_line(out, string.rep(" ", gutter + 1) .. left .. string.rep(" ", gap) .. right)
-  else
-    add_line(out, string.rep(" ", gutter + 1) .. left .. ".." .. right)
   end
   add_legend(out, series)
   return out
@@ -695,24 +624,47 @@ local function render_sparkline(out, spec)
     local prefix = pad_right(s.name, namew) .. " "
     local line = prefix .. spark .. " " .. M.with_unit(lo, unit) .. ".." .. M.with_unit(hi, unit)
     add_line(out, line, { { #prefix, #prefix + #spark, M.series_group(i) } })
+    local col = #prefix
+    for j, ch in ipairs(chars) do
+      datum(out, col, col + #ch, spec.labels[j], s.name, s.values[j], unit)
+      col = col + #ch
+    end
   end
   return out
 end
 
 function M.histogram_bins(values, bins, unit)
   local lo, hi = extremes({ { values = values } })
+  local function label(v)
+    local n = M.exact_number(v)
+    return unit and unit ~= "" and n .. (unit:match("^%a") and " " or "") .. unit or n
+  end
   if lo == hi then
-    return { M.with_unit(lo, unit) }, { #values }
+    return { label(lo) }, { #values }
   end
   local counts, labels = {}, {}
-  local binw = (hi - lo) / bins
+  local range = hi - lo
+  local function edge(i)
+    if i == 0 then return lo end
+    if i == bins then return hi end
+    local t = i / bins
+    if range == math.huge then return (1 - t) * lo + t * hi end
+    return lo + t * range
+  end
+  local edges = { [0] = lo }
   for b = 1, bins do
+    edges[b] = edge(b)
     counts[b] = 0
-    labels[b] = M.with_unit(lo + (b - 1) * binw, unit) .. ".." .. M.with_unit(lo + b * binw, unit)
+    labels[b] = label(edges[b - 1]) .. ".." .. label(edges[b])
   end
   for _, v in ipairs(values) do
-    local b = math.min(bins, math.floor((v - lo) / binw) + 1)
-    counts[b] = counts[b] + 1
+    local first, last = 1, bins
+    if v == lo then last = 1 end
+    while first < last do
+      local mid = math.floor((first + last) / 2)
+      if v < edges[mid] then last = mid else first = mid + 1 end
+    end
+    counts[first] = counts[first] + 1
   end
   return labels, counts
 end
@@ -726,22 +678,45 @@ local function render_histogram(out, spec)
   })
 end
 
+local helpers = {
+  add_line = add_line, with_unit = M.with_unit, series_group = M.series_group, format_number = M.format_number,
+  exact_number = M.exact_number, pad_left = pad_left, pad_right = pad_right, dwidth = dwidth, label_row = label_row,
+  add_legend = add_legend,
+}
+
 local RENDERERS = {
   bar = render_bar,
   stacked = render_stacked,
   diverging = render_diverging,
   column = render_column,
   stacked_column = render_column,
-  line = render_line,
-  scatter = render_scatter,
   sparkline = render_sparkline,
   histogram = render_histogram,
 }
 
+local function draw(out, spec)
+  add_title(out, spec)
+  if spec.provenance then add_line(out, spec.provenance) end
+  if CARTESIAN[spec.kind] then return require("straps_chartifier.cartesian").render(out, spec, helpers) end
+  if EXTRA[spec.kind] then return require("straps_chartifier.extra").render(out, spec, helpers) end
+  return RENDERERS[spec.kind](out, spec)
+end
+
 function M.render(spec)
   local out = new_output()
+  if not spec.small_multiples then return draw(out, spec) end
   add_title(out, spec)
-  return RENDERERS[spec.kind](out, spec)
+  if spec.provenance then add_line(out, spec.provenance) end
+  for i, s in ipairs(spec.series) do
+    if i > 1 or #out.lines > 0 then add_line(out, "") end
+    local pane = vim.tbl_extend("force", spec, { series = { s }, title = s.name, unit = s.unit or spec.unit })
+    pane.provenance = nil
+    if pane.kind == "stacked" then pane.kind = "bar" end
+    if pane.kind == "stacked_column" then pane.kind = "column" end
+    local result, err = draw(out, pane)
+    if not result then return nil, err end
+  end
+  return out
 end
 
 return M

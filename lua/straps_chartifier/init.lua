@@ -11,6 +11,9 @@ M.config = {
 
 local tool_registered = false
 local layer_registered = false
+local charts = {}
+local next_id = 0
+local direct_owner = {}
 
 local function straps_ready(registry)
   return registry.get("fn.system_prompt_layer.project") ~= nil
@@ -67,9 +70,11 @@ end
 
 local function count_of(spec)
   if spec.kind == "histogram" then
-    return #spec.labels, "bins"
+    return spec.bin_count, "bins"
   end
-  if spec.kind == "scatter" then
+  if spec.kind == "timeline" then return #spec.spans, "spans" end
+  if spec.kind == "boxplot" then return #spec.series, "groups" end
+  if not spec.labels then
     local n = 0
     for _, s in ipairs(spec.series) do n = n + #s.values end
     return n, "points"
@@ -77,48 +82,157 @@ local function count_of(spec)
   return #spec.labels, "labels"
 end
 
-local function confirmation(spec, rendered)
+local function confirmation(spec, rendered, id, updated)
   local count, noun = count_of(spec)
-  local parts = { ("opened a %s chart"):format(spec.kind) }
+  local parts = { ((updated and "updated a %s chart" or "opened a %s chart")):format(spec.kind) }
   if spec.title then parts[#parts + 1] = (" — %s"):format(spec.title) end
-  parts[#parts + 1] = (" (%d %s, %d series, %d lines)"):format(count, noun, #spec.series, #rendered.lines)
-  if spec.notes and #spec.notes > 0 then
-    parts[#parts + 1] = "; " .. table.concat(spec.notes, "; ")
-  end
+  parts[#parts + 1] = (" (%d %s, %d series, %d lines); chart_id=%s"):format(count, noun, #spec.series, #rendered.lines, id)
+  if spec.provenance then parts[#parts + 1] = "; " .. spec.provenance end
+  if #spec.notes > 0 then parts[#parts + 1] = "; " .. table.concat(spec.notes, "; ") end
   return table.concat(parts)
+end
+
+local function owner_for(ctx)
+  if ctx == nil or ctx.bufnr == nil then return direct_owner end
+  local buf = ctx.bufnr
+  if type(buf) == "number" and buf > 0 and buf % 1 == 0 and vim.api.nvim_buf_is_loaded(buf) then return buf end
+end
+
+local function candidate_for_update(record, input)
+  for key in pairs(input) do
+    if key ~= "chart_id" and key ~= "update" and key ~= "series" and key ~= "labels" then
+      return nil, "updates accept only chart_id, update, series and labels"
+    end
+  end
+  if input.update ~= "add_series" and input.update ~= "append_points" then
+    return nil, 'update must be "add_series" or "append_points"'
+  end
+  if type(input.series) ~= "table" or not vim.islist(input.series) or #input.series == 0 then
+    return nil, "updates need a non-empty series array"
+  end
+  local candidate = vim.deepcopy(record.input)
+  if candidate.kind == "timeline" then
+    return nil, "this chart does not support the requested update"
+  end
+  if input.update == "add_series" then
+    if input.labels ~= nil then return nil, "add_series uses the existing labels" end
+    vim.list_extend(candidate.series, vim.deepcopy(input.series))
+    return candidate
+  end
+  if #candidate.series ~= #input.series then return nil, "append_points needs one batch per existing series" end
+  if (input.labels ~= nil) ~= (candidate.labels ~= nil) then
+    return nil, "append_points needs new labels exactly when the original chart has labels"
+  end
+  if input.labels then
+    if type(input.labels) ~= "table" or not vim.islist(input.labels) or #input.labels == 0 then
+      return nil, "append_points needs a non-empty labels array"
+    end
+    vim.list_extend(candidate.labels, vim.deepcopy(input.labels))
+  end
+  for i, patch in ipairs(input.series) do
+    local ser = candidate.series[i]
+    if type(patch) ~= "table" or type(patch.values) ~= "table" or not vim.islist(patch.values) or #patch.values == 0 then
+      return nil, ("append_points series[%d] needs a non-empty values array"):format(i)
+    end
+    for key in pairs(patch) do
+      if key ~= "values" and key ~= "x" then return nil, "append_points batches accept only values and x" end
+    end
+    if (ser.x ~= nil) ~= (patch.x ~= nil) or (patch.x ~= nil and
+        (type(patch.x) ~= "table" or not vim.islist(patch.x) or #patch.x ~= #patch.values)) then
+      return nil, ("append_points series[%d] must match the existing x format"):format(i)
+    end
+    if input.labels and #input.labels ~= #patch.values then return nil, "append_points needs one label per new value" end
+    vim.list_extend(ser.values, vim.deepcopy(patch.values))
+    if ser.x then vim.list_extend(ser.x, vim.deepcopy(patch.x)) end
+  end
+  return candidate
+end
+
+local function track(id, record)
+  charts[id] = record
+  local cleanup
+  local function forget(ev)
+    local buf = ev.buf
+    vim.schedule(function()
+      if vim.api.nvim_buf_is_loaded(buf) and (buf ~= record.buf or vim.bo[buf].buflisted) then return end
+      charts[id] = nil
+      local other = buf == record.buf and record.owner_event or cleanup
+      if other then pcall(vim.api.nvim_del_autocmd, other) end
+    end)
+  end
+  cleanup = vim.api.nvim_create_autocmd({ "BufDelete", "BufWipeout" }, { buffer = record.buf, callback = forget })
+  if record.owner ~= direct_owner then
+    record.owner_event = vim.api.nvim_create_autocmd("BufWipeout", { buffer = record.owner, callback = forget })
+  end
 end
 
 function M.show_chart(input, ctx)
   local render = require("straps_chartifier.render")
   local view = require("straps_chartifier.view")
-  local spec, err = render.normalize(input, M.config)
-  if not spec then
-    return "show_chart: " .. err
+  local function refusal(err) return "show_chart: " .. tostring(err) end
+  if type(input) ~= "table" then return refusal("input must be an object") end
+  local owner = owner_for(ctx)
+  if not owner then return refusal("chart session is unavailable") end
+  local id, raw, provenance, err = input.chart_id
+  local record
+  if id ~= nil then
+    record = type(id) == "string" and charts[id]
+    if not record or record.owner ~= owner or not vim.api.nvim_buf_is_loaded(record.buf) then
+      return refusal("unknown chart_id in this session")
+    end
+    raw, err = candidate_for_update(record, input)
+    if not raw then return refusal(err) end
+    provenance = record.provenance and (record.provenance .. " (original input; chart updated)") or nil
+  else
+    if input.update ~= nil then return refusal("update requires chart_id") end
+    raw, provenance = require("straps_chartifier.source").resolve(input)
+    if not raw then return refusal(provenance) end
   end
-  local win, created = view.window({ split = spec.split or M.config.split })
+  local spec
+  spec, err = render.normalize(raw, M.config)
+  if not spec then return refusal(err) end
+  spec.provenance = provenance
+
+  local win, created
   local function fail(msg)
     if created and vim.api.nvim_win_is_valid(win) then pcall(vim.api.nvim_win_close, win, true) end
-    return "show_chart: " .. msg
+    return refusal(msg)
   end
-  if not spec.width_given then
-    spec.width = math.max(20, math.min(spec.width, view.text_width(win)))
+  if record then
+    if not spec.width_given then spec.width = math.min(spec.width, record.width) end
+  else
+    local ok, window, is_new = pcall(view.window, { split = spec.split or M.config.split })
+    if not ok then return refusal(window) end
+    win, created = window, is_new
+    if not spec.width_given then spec.width = math.max(20, math.min(spec.width, view.text_width(win))) end
   end
   local registry = require("straps.registry")
   local ok, rendered, render_err = pcall(registry.call, "fn.chartifier_render", spec)
-  if not ok then
-    return fail(tostring(rendered))
-  end
-  if type(rendered) ~= "table" then
-    return fail(tostring(render_err or rendered))
-  end
-  local ok_fill, fill_err = pcall(view.fill, win, rendered, { title = spec.title, highlight = M.config.highlight })
-  if not ok_fill then
-    return fail(tostring(fill_err))
-  end
+  if not ok then return fail(rendered) end
+  if type(rendered) ~= "table" then return fail(render_err or "renderer did not return a chart") end
   if spec.kind == "histogram" then
-    spec.labels = render.histogram_bins(spec.series[1].values, spec.bins, spec.unit)
+    local values = spec.series[1].values
+    spec.bin_count = spec.bins
+    if vim.iter(values):all(function(v) return v == values[1] end) then spec.bin_count = 1 end
   end
-  return confirmation(spec, rendered)
+  if spec.kind == "histogram" or spec.kind == "scatter" then raw.labels = nil end
+  local opts = { title = spec.title, highlight = M.config.highlight }
+  local filled, buf
+  if record then
+    filled, buf = pcall(view.update, record.buf, rendered, opts)
+  else
+    opts.cwd = vim.fn.getcwd()
+    filled, buf = pcall(view.fill, win, rendered, opts)
+  end
+  if not filled then return fail(buf) end
+  if record then
+    record.input = raw
+  else
+    next_id = next_id + 1
+    id = tostring(next_id)
+    track(id, { buf = buf, owner = owner, width = spec.width, input = vim.deepcopy(raw), provenance = provenance })
+  end
+  return confirmation(spec, rendered, id, record ~= nil)
 end
 
 function M.status()
