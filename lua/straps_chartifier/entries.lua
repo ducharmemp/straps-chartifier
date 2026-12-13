@@ -49,11 +49,11 @@ local function tool_schema(config)
         .. " text width, at most %d)."):format(config.max_width, config.max_width) },
       height = { type = "integer", description = ("Plot height in rows, 1 to 40, for column, stacked_column,"
         .. " line, scatter and stairs (default %d)."):format(config.height) },
-      source = { type = "object", required = { "format", "values" }, properties = {
+      source = { type = "object", additionalProperties = false, required = { "format", "values" }, properties = {
         format = { type = "string", enum = { "csv", "json" }, description = "CSV with a header or a JSON array of row objects." },
         path = { type = "string", description = "Regular file path; a loaded file buffer takes precedence." },
         bufnr = { type = "integer", description = "Loaded buffer number, exclusive with path." },
-        start_line = { type = "integer", description = "First line of a buffer range, inclusive, 1-based." },
+        start_line = { type = "integer", description = "First buffer line, header included; inclusive, 1-based." },
         end_line = { type = "integer", description = "Last line of a buffer range, inclusive, 1-based." },
         label = { type = "string", description = "Categorical label column." },
         values = { type = "array", items = { type = "string" }, description = "Numeric columns, one per series." },

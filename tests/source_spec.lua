@@ -66,10 +66,26 @@ describe("source resolution", function()
     refusal(out, err, "invalid CSV line ending")
   end)
   it("rejects invalid JSON row shape and number types", function()
-    for _, text in ipairs({ '{}', '[[]]', '[{"name":"a","v":"1"}]', '[{"name":"a","v":null}]' }) do
+    for _, text in ipairs({ '{}', '[[]]', '[{"name":"a","v":"x"}]', '[{"name":"a","v":null}]', '[{"name":true,"v":1}]' }) do
       local result, err = resolve({ text }, { kind = "bar", source = { format = "json", label = "name", values = { "v" } } })
       assert.is_nil(result)
       assert.is_string(err)
+    end
+  end)
+  it("reads JSON numbers written as strings and numeric labels as the table tools do", function()
+    local out = assert(resolve({ '[{"year":2020,"v":"3"},{"year":2021.5,"v":" 4.5 "}]' },
+      { kind = "bar", source = { format = "json", label = "year", values = { "v" } } }))
+    assert.same({ "2020", "2021.5" }, out.labels)
+    assert.same({ 3, 4.5 }, out.series[1].values)
+  end)
+  it("names a mapped column the source does not have", function()
+    for _, case in ipairs({
+      { { kind = "bar", source = { format = "json", label = "nam", values = { "v" } } }, 'source has no column "nam"' },
+      { { kind = "bar", source = { format = "json", label = "name", values = { "msx" } } }, 'source has no column "msx"' },
+      { { kind = "scatter", source = { format = "json", x = "xx", values = { "v" } } }, 'source has no column "xx"' },
+    }) do
+      local out, err = resolve({ '[{"name":"a","v":1}]' }, case[1])
+      refusal(out, err, case[2])
     end
   end)
   it("rejects JSON extensions even in unmapped columns", function()
@@ -137,15 +153,15 @@ describe("source resolution", function()
     vim.fn.writefile(lines, path)
     local input = csv_input({ path = path })
     local out, err = source.resolve(input)
-    refusal(out, err, "CSV row 3 has wrong field count")
+    refusal(out, err, "CSV row 2 has 1 field; the header has 2")
     vim.api.nvim_buf_set_name(buf, path)
     vim.api.nvim_buf_set_lines(buf, 0, -1, true, lines)
     out, err = source.resolve(input)
-    refusal(out, err, "CSV row 3 has wrong field count")
+    refusal(out, err, "CSV row 2 has 1 field; the header has 2")
     vim.api.nvim_buf_set_lines(buf, -1, -1, true, { "ignored" })
     input.source.end_line = 3
     out, err = source.resolve(input)
-    refusal(out, err, "CSV row 3 has wrong field count")
+    refusal(out, err, "CSV row 2 has 1 field; the header has 2")
   end)
   it("does not repair an invalid final CR using fixendofline", function()
     vim.bo[buf].endofline, vim.bo[buf].fixendofline = false, true
@@ -210,7 +226,7 @@ describe("source resolution", function()
       { csv_input({ bufnr = buf, start_line = false }), "invalid source line range" },
       { csv_input({ bufnr = buf, end_line = 1.5 }), "invalid source line range" },
       { csv_input({ bufnr = buf, end_line = 2 }), "invalid source line range" },
-      { csv_input({ bufnr = buf, typo = "v" }), "unknown source field" },
+      { csv_input({ bufnr = buf, typo = "v" }), "source has unknown key typo" },
       { csv_input({ bufnr = buf, values = { "v", "v" } }), "source value columns must be unique" },
       { csv_input({ bufnr = buf, values = { false } }), "invalid source value column" },
       { csv_input({ bufnr = buf, values = { "v", "n" } }, "histogram"), "histogram source requires exactly one value column" },

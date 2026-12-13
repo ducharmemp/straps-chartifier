@@ -4,7 +4,8 @@ M.LAYER = [[# Charts
 
 When a result is numeric and comparative, call show_chart. State the one or two
 numbers that support the conclusion and point to the chart for the rest.
-Keep a table for exact values with mixed units, text columns, or fewer than three rows.
+For exact values with mixed units or text columns, call show_table when it is
+registered and the table has three or more rows; otherwise write a Markdown table.
 
 Use bar for ranked categories and stacked for parts of a total per label.
 Use diverging for one signed delta per label and column for grouped columns.
@@ -65,7 +66,7 @@ order. Set explicit bounds when the panes need a common cartesian scale.
 Use source instead of direct labels and series when the data already exists as CSV with a header or a
 JSON array of objects. Supply format, path or loaded bufnr, values (the numeric column names), and
 label for categorical data or x for numeric-x charts. Omit label for boxplot and histogram. Timeline
-only takes direct spans. For a loaded buffer, start_line and end_line are 1-based and inclusive.
+only takes direct spans. For a loaded buffer, start_line and end_line are 1-based and inclusive, and start_line must include the CSV header.
 If a command produces the data, run it separately under the normal execution gate and save CSV or
 JSON to a file. Pass that file as source.path and check the returned source and row count. show_chart
 does not execute commands. Straps contextual authorization currently denies show_chart, including
@@ -84,7 +85,8 @@ What goes in the reply next to the chart: the conclusion and the one or two numb
 Pair a chart with set_findings when each bar maps to a file:line, so the user can jump from the ranking to
 the code. Pair it with show_diff when the chart compares before and after a change you made.
 
-Keep a markdown table in the reply when exact values matter more than their ranking, when columns carry
-different units, when a column is text, or when there are fewer than three rows.]]
+Use a table when exact values matter more than their ranking, when columns carry different units, or when a
+column is text: show_table when it is registered and the table has three or more rows, otherwise a Markdown
+table in the reply.]]
 
 return M

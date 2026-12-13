@@ -57,14 +57,19 @@ values (one numeric column name per series), and either a regular file
 path or a loaded bufnr. For categorical data, supply label. For scatter or
 numeric-x line and stairs, supply x. Omit label for boxplot and histogram.
 A histogram takes one value column. A timeline takes spans only. CSV
-requires a header with unique names. JSON requires an array of row objects
-and actual numbers in the numeric columns.
+requires a header with unique names. JSON requires an array of row objects.
+A numeric column takes JSON numbers or strings holding a decimal number;
+a label column takes text or numbers.
 
 A loaded buffer matching path takes precedence over the file on disk.
 start_line and end_line set inclusive 1-based bounds on a loaded buffer.
 Omit either bound to use the start or end of the buffer. Include the CSV
 header or the complete JSON array in the range. Source limits are 1 MiB,
-10,000 data rows and 100 value columns.
+10,000 data rows and 100 value columns. A UTF-8 byte-order mark at the
+start is dropped. source needs a Straps revision with straps.tabular, which
+reads and parses the file or buffer; on an older Straps a source call is
+refused with "source requires a straps revision with straps.tabular", and
+charts without source still work.
 
 To chart command output, run the command separately under the normal
 execution gate and save CSV or JSON to a file. Call show_chart with the

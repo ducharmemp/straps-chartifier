@@ -98,3 +98,10 @@ describe("register after straps setup", function()
     end
   end)
 end)
+
+describe("table guidance", function()
+  it("sends text-column tables of three or more rows to show_table in the layer and the skill", function()
+    assert.truthy(prompt.LAYER:find("call show_table when it is\nregistered and the table has three or more rows", 1, true))
+    assert.truthy(prompt.SKILL:find("show_table when it is registered and the table has three or more rows, otherwise a Markdown", 1, true))
+  end)
+end)
