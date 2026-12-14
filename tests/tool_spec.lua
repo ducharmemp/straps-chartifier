@@ -295,10 +295,16 @@ describe("status and setup", function()
     end
     assert.same({ "column", "stacked_column", "line", "scatter", "stairs" }, uses)
     assert.same(uses, described)
-    local readme = table.concat(vim.fn.readfile(H.root .. "/README.md"), "\n")
-    local row = readme:match("\n| `height` |[^\n]*")
+    local entry, inside = {}, false
+    for _, line in ipairs(vim.fn.readfile(H.root .. "/doc/straps-chartifier.txt")) do
+      if inside and line:find("%*[^%s%*|]+%*") then break end
+      if inside then entry[#entry + 1] = line end
+      if line:find("*straps-chartifier-height*", 1, true) then inside = true end
+    end
+    assert.is_true(#entry > 0, "doc/straps-chartifier.txt has no *straps-chartifier-height* entry")
+    local text = table.concat(entry, "\n")
     for _, kind in ipairs(schema.kind.enum) do
-      assert.equals(vim.tbl_contains(uses, kind), row:find("`" .. kind .. "`", 1, true) ~= nil, kind)
+      assert.equals(vim.tbl_contains(uses, kind), text:find("%f[%w_]" .. kind .. "%f[^%w_]") ~= nil, kind)
     end
   end)
 end)
@@ -312,7 +318,11 @@ describe("tool schema", function()
     end
     assert.is_not_nil(found)
     assert.is_nil(found.input_schema.required)
-    assert.same({ "format", "values" }, found.input_schema.properties.source.required)
+    assert.same({ "format" }, found.input_schema.properties.source.required)
+    assert.same({ "axis" }, found.input_schema.properties.references.items.required)
+    assert.same({ "fit" }, found.input_schema.properties.trend.required)
+    assert.is_false(found.input_schema.properties.trend.additionalProperties)
+    assert.is_not_nil(found.input_schema.properties.source.properties.group_by)
     assert.equals("object", found.input_schema.properties.series.items.type)
     assert.same({ "values" }, found.input_schema.properties.series.items.required)
   end)

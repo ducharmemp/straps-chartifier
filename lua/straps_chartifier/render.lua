@@ -108,10 +108,15 @@ local function apply_order(spec, order)
     local values = {}
     for i, idx in ipairs(order) do values[i] = s.values[idx] end
     s.values = values
+    if s.original then
+      local original = {}
+      for i, idx in ipairs(order) do original[i] = s.original[idx] end
+      s.original = original
+    end
   end
 end
 
-function M.normalize(input, config)
+local function normalize(input, config)
   config = config or {}
   local max_bars = config.max_bars or 60
   if type(input) ~= "table" then return nil, "input must be an object" end
@@ -172,6 +177,7 @@ function M.normalize(input, config)
     split = (input.split == "vertical" or input.split == "horizontal") and input.split or nil,
     width_given = type(input.width) == "number" and input.width == input.width,
     notes = {},
+    report = {},
   }
   for _, key in ipairs({ "width", "height" }) do
     local v = input[key]
@@ -200,6 +206,16 @@ function M.normalize(input, config)
     if not ok then return nil, err end
     return spec
   end
+  local derive = require("straps_chartifier.derive")
+  local function derived()
+    local ok, err = derive.transform(spec, input)
+    if not ok then return nil, err end
+    return true
+  end
+  if EXTRA[kind] or kind == "histogram" then
+    local ok, err = derived()
+    if not ok then return nil, err end
+  end
   if EXTRA[kind] then
     local ok, err = validate_axes()
     if not ok then return nil, err end
@@ -211,7 +227,11 @@ function M.normalize(input, config)
     spec.bins = clamp_int(input.bins, 1, max_bars, math.min(10, max_bars))
     return validate_axes()
   end
-  if numeric_x and (input.labels == nil or kind == "scatter") then return validate_axes() end
+  if numeric_x and (input.labels == nil or kind == "scatter") then
+    local ok, err = derived()
+    if not ok then return nil, err end
+    return validate_axes()
+  end
   if type(input.labels) ~= "table" or not vim.islist(input.labels) or #input.labels == 0 then
     return nil, "labels must be a non-empty array of strings, one per data point"
   end
@@ -230,6 +250,9 @@ function M.normalize(input, config)
       return nil, ("series[%d] has %d values but there are %d labels"):format(i, #s.values, #labels)
     end
   end
+  local ok, err = derived()
+  if not ok then return nil, err end
+  labels, series = spec.labels, spec.series
   if kind == "bar" or kind == "stacked" or kind == "column" or kind == "stacked_column" then
     local lo = extremes(series)
     if lo < 0 then
@@ -244,6 +267,12 @@ function M.normalize(input, config)
     apply_order(spec, sorted_order(key, sort))
   end
   return validate_axes()
+end
+
+function M.normalize(input, config)
+  local spec, err = normalize(input, config)
+  if not spec then return nil, err end
+  return require("straps_chartifier.derive").finish(spec, input)
 end
 
 local function new_output()
@@ -264,9 +293,10 @@ local function region(out, first, last, label, text_value)
   end
 end
 
-local function datum(out, first, last, label, series, value, unit)
+local function datum(out, first, last, label, series, value, unit, original)
   local value_text = M.exact_number(value)
   if unit then value_text = value_text .. (unit:match("^%a") and " " or "") .. unit end
+  if original then value_text = value_text .. " (" .. original .. ")" end
   region(out, first, last, label, label .. " · " .. series .. ": " .. value_text)
 end
 
@@ -301,19 +331,23 @@ local function hbar(value, max, barw)
   return bar, full + (rem > 0 and 1 or 0)
 end
 
+local function original(ser, i)
+  return ser.original and ser.original[i]
+end
+
 local function render_bar(out, spec)
   local series, labels, unit = spec.series, spec.labels, spec.unit
   local _, max = extremes(series)
   local rows = {}
   if #series == 1 then
     for i, label in ipairs(labels) do
-      rows[#rows + 1] = { label = label, value = series[1].values[i], series = 1, category = label }
+      rows[#rows + 1] = { label = label, value = series[1].values[i], series = 1, category = label, index = i }
     end
   else
     for i, label in ipairs(labels) do
       rows[#rows + 1] = { label = label }
       for s, ser in ipairs(series) do
-        rows[#rows + 1] = { label = "  " .. ser.name, value = ser.values[i], series = s, category = label }
+        rows[#rows + 1] = { label = "  " .. ser.name, value = ser.values[i], series = s, category = label, index = i }
       end
     end
   end
@@ -337,7 +371,7 @@ local function render_bar(out, spec)
       local spans = {}
       if #bar > 0 then spans[1] = { #prefix, #prefix + #bar, M.series_group(r.series) } end
       add_line(out, line, spans)
-      datum(out, 0, #line, r.category, series[r.series].name, r.value, unit)
+      datum(out, 0, #line, r.category, series[r.series].name, r.value, unit, original(series[r.series], r.index))
     end
   end
   add_legend(out, series)
@@ -395,7 +429,7 @@ local function render_stacked(out, spec)
     add_line(out, line, spans)
     for _, seg in ipairs(segments) do
       local ser = series[seg[3]]
-      datum(out, seg[1], seg[2], label, ser.name, ser.values[i], unit)
+      datum(out, seg[1], seg[2], label, ser.name, ser.values[i], unit, original(ser, i))
     end
     datum(out, 0, #prefix, label, "total", totals[i], unit)
     datum(out, #line - #texts[i], #line, label, "total", totals[i], unit)
@@ -448,7 +482,7 @@ local function render_diverging(out, spec)
     spans[#spans + 1] = { axis_at, axis_at + #"│", "StrapsChartAxis" }
     if #right > 0 then spans[#spans + 1] = { axis_at + #"│", axis_at + #"│" + #right, "StrapsChartPositive" } end
     add_line(out, line, spans)
-    datum(out, 0, #line, label, spec.series[1].name, v, unit)
+    datum(out, 0, #line, label, spec.series[1].name, v, unit, original(spec.series[1], i))
   end
   return out
 end
@@ -562,7 +596,8 @@ local function render_column(out, spec)
           spans[#spans + 1] = { col, col + #text, M.series_group(owner) }
           for s, bound in ipairs(bounds[i]) do
             if bound.hi > math.max(bound.lo, k * 8) and bound.lo < (k + 1) * 8 then
-              points[#points + 1] = { col, col + #text, labels[i], series[s].name, series[s].values[i] }
+              points[#points + 1] = { col, col + #text, labels[i], series[s].name, series[s].values[i],
+                original(series[s], i) }
             end
           end
         end
@@ -572,7 +607,9 @@ local function render_column(out, spec)
         for s = 1, nseries do
           local cell = column_cell(eighths[s][i], k)
           local text = (cell or " "):rep(cw)
-          if cell or k == 0 then points[#points + 1] = { col, col + #text, labels[i], series[s].name, series[s].values[i] } end
+          if cell or k == 0 then
+            points[#points + 1] = { col, col + #text, labels[i], series[s].name, series[s].values[i], original(series[s], i) }
+          end
           if cell then spans[#spans + 1] = { col, col + #text, M.series_group(s) } end
           parts[#parts + 1] = text
           col = col + #text
@@ -582,7 +619,7 @@ local function render_column(out, spec)
       col = col + 1
     end
     add_line(out, table.concat(parts), spans)
-    for _, p in ipairs(points) do datum(out, p[1], p[2], p[3], p[4], p[5], unit) end
+    for _, p in ipairs(points) do datum(out, p[1], p[2], p[3], p[4], p[5], unit, p[6]) end
   end
   local axis = string.rep(" ", gutter) .. "└" .. string.rep("─", gw * nlabels)
   add_line(out, axis, { { gutter, #axis, "StrapsChartAxis" } })
@@ -626,7 +663,7 @@ local function render_sparkline(out, spec)
     add_line(out, line, { { #prefix, #prefix + #spark, M.series_group(i) } })
     local col = #prefix
     for j, ch in ipairs(chars) do
-      datum(out, col, col + #ch, spec.labels[j], s.name, s.values[j], unit)
+      datum(out, col, col + #ch, spec.labels[j], s.name, s.values[j], unit, original(s, j))
       col = col + #ch
     end
   end

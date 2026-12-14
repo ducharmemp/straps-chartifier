@@ -3,7 +3,9 @@ local M = {}
 local TOOL_DOC = "Plot comparative data in a scratch split. For a new chart, give kind and direct series, a CSV/JSON source,"
   .. " or spans for a timeline. Prefer source over transcribing numeric data. Source files and loaded buffer ranges are read"
   .. " without executing commands; the chart reports the source and row count. Returns chart_id for same-session updates."
-  .. " Move the cursor over a plotted datum to inspect its original value; gf or Enter follows local file labels."
+  .. " The result reports the numbers it computes (trend fits, stats, compare extremes, stat references); quote them"
+  .. " instead of computing them yourself."
+  .. " Move the cursor over a plotted datum to inspect its value; gf or Enter follows local file labels."
   .. " Invalid inputs return 'show_chart: <reason>' without replacing the chart. See skill.charting for chart selection."
 
 local axis = { type = "string", enum = { "x", "y" } }
@@ -49,24 +51,44 @@ local function tool_schema(config)
         .. " text width, at most %d)."):format(config.max_width, config.max_width) },
       height = { type = "integer", description = ("Plot height in rows, 1 to 40, for column, stacked_column,"
         .. " line, scatter and stairs (default %d)."):format(config.height) },
-      source = { type = "object", additionalProperties = false, required = { "format", "values" }, properties = {
+      source = { type = "object", additionalProperties = false, required = { "format" }, properties = {
         format = { type = "string", enum = { "csv", "json" }, description = "CSV with a header or a JSON array of row objects." },
         path = { type = "string", description = "Regular file path; a loaded file buffer takes precedence." },
         bufnr = { type = "integer", description = "Loaded buffer number, exclusive with path." },
         start_line = { type = "integer", description = "First buffer line, header included; inclusive, 1-based." },
         end_line = { type = "integer", description = "Last line of a buffer range, inclusive, 1-based." },
-        label = { type = "string", description = "Categorical label column." },
-        values = { type = "array", items = { type = "string" }, description = "Numeric columns, one per series." },
+        label = { type = "string", description = "Categorical label column; omit when group_by is set." },
+        values = { type = "array", items = { type = "string" },
+          description = "Numeric columns, one per series. Required unless aggregate is count." },
+        group_by = { type = "string", description = "Column whose distinct values become the labels (boxplot: the"
+          .. " groups), in first-appearance order. Categorical kinds and boxplot only." },
+        aggregate = { type = "string", enum = { "sum", "mean", "median", "count", "min", "max", "p90", "p95", "p99" },
+          description = "How group_by combines each value column; required with group_by. Boxplot takes none: each group"
+            .. " becomes a sample series." },
         x = { type = "string", description = "Numeric x column for scatter or numeric-x line/stairs." },
-      }, description = "CSV/JSON source in place of direct series and labels; max 1 MiB, 10,000 rows and 100 value columns." },
+      }, description = "CSV/JSON source in place of direct series and labels; max 1 MiB, 10,000 rows and 100 value"
+        .. " columns. group_by with aggregate charts per-group totals, means or percentiles of raw rows." },
       xlim = limits("X"), ylim = limits("Y"), xscale = scale, yscale = scale,
       zero_y = { type = "boolean", description = "Include zero on the line/scatter/stairs y axis." },
       ticks = { type = "integer", minimum = 2, maximum = 10, description = "Requested tick count on cartesian axes." },
       grid = { type = "boolean", description = "Draw a cartesian tick grid." },
       style = { type = "string", enum = { "braille", "block", "ascii" }, description = "Line, scatter and stairs drawing style." },
-      references = { type = "array", items = { type = "object", required = { "axis", "value" }, properties = {
+      references = { type = "array", items = { type = "object", required = { "axis" }, properties = {
         axis = axis, value = { type = "number" }, label = { type = "string" },
-      } }, description = "Cartesian reference lines in data coordinates." },
+        stat = { type = "string", enum = { "mean", "median", "min", "max", "p90", "p95", "p99" },
+          description = "Compute the line position from a series instead of value." },
+        series = { type = "integer", minimum = 1, description = "1-based series for stat (default 1)." },
+      } }, description = "Cartesian reference lines; each takes exactly one of value or stat." },
+      trend = { type = "object", additionalProperties = false, required = { "fit" }, properties = {
+        fit = { type = "string", enum = { "linear", "exponential", "power", "logarithmic", "moving_average" } },
+        window = { type = "integer", minimum = 2,
+          description = "Points per moving average; required for moving_average, 2 to one less than the series length." },
+      }, description = "Fit per series on line or scatter (moving_average: line only); the result reports coefficients and R²." },
+      stats = { type = "boolean", description = "Report n, min, max, mean, median, p90, p95, p99, sd and sum per series." },
+      transform = { type = "string", enum = { "cumulative", "delta", "index", "percent_of_total", "percent_of_label" },
+        description = "Derive each series before drawing. delta drops the first point; index sets the first value to 100." },
+      compare = { type = "string", enum = { "difference", "percent_change" },
+        description = "Combine two series (before, after) into one: after minus before, or percent change from before." },
       annotations = { type = "array", items = { type = "object", required = { "x", "y", "text" }, properties = {
         x = { type = "number" }, y = { type = "number" }, text = { type = "string" },
       } }, description = "Cartesian labels at data coordinates." },

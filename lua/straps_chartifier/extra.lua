@@ -1,5 +1,7 @@
 local M = {}
 
+local stats = require("straps_chartifier.stats")
+
 local function finite(v)
   return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
 end
@@ -66,11 +68,15 @@ function M.normalize(spec, input, config)
   return spec
 end
 
-local function quantile(values, p)
-  local pos = 1 + (#values - 1) * p
-  local i = math.floor(pos)
-  local f = pos - i
-  return values[i] * (1 - f) + values[math.min(i + 1, #values)] * f
+function M.box(samples)
+  local values = stats.sorted(samples)
+  local q1, median, q3 = stats.quantile(values, .25), stats.quantile(values, .5), stats.quantile(values, .75)
+  local iqr = q3 - q1
+  local low, high = 1, #values
+  while low < #values and values[low] < q1 - 1.5 * iqr do low = low + 1 end
+  while high > 1 and values[high] > q3 + 1.5 * iqr do high = high - 1 end
+  return { values = values, q1 = q1, median = median, q3 = q3, low_index = low, high_index = high,
+    low = values[low], high = values[high], outliers = (low - 1) + (#values - high) }
 end
 
 local function position(value, lo, hi, width)
@@ -93,14 +99,8 @@ local function render_boxplot(out, spec, h)
   end
   local width = math.max(1, spec.width - labelw - 3)
   for i, s in ipairs(spec.series) do
-    local values = {}
-    for j, v in ipairs(s.values) do values[j] = v end
-    table.sort(values)
-    local q1, median, q3 = quantile(values, .25), quantile(values, .5), quantile(values, .75)
-    local iqr = q3 - q1
-    local low, high = 1, #values
-    while low < #values and values[low] < q1 - 1.5 * iqr do low = low + 1 end
-    while high > 1 and values[high] > q3 + 1.5 * iqr do high = high - 1 end
+    local box = M.box(s.values)
+    local values, q1, median, q3, low, high = box.values, box.q1, box.median, box.q3, box.low_index, box.high_index
     local cells = {}
     for j = 1, width do cells[j] = " " end
     local a, b = position(values[low], lo, hi, width), position(values[high], lo, hi, width)

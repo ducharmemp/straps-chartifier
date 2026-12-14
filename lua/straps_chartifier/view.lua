@@ -96,12 +96,14 @@ local function candidate(rendered, opts, previous)
   assert(opts.title == nil or single_line(opts.title), "invalid chart title")
   assert(opts.highlight == nil or type(opts.highlight) == "boolean", "invalid chart highlight option")
   assert(opts.cwd == nil or (single_line(opts.cwd) and opts.cwd:sub(1, 1) == "/"), "invalid chart cwd")
+  assert(opts.toggle_scale == nil or type(opts.toggle_scale) == "function", "invalid chart toggle_scale option")
   local title = opts.title or (previous and previous.title) or ""
   local highlight = opts.highlight
   if highlight == nil then highlight = not previous or previous.highlight end
   return {
     lines = rendered.lines, spans = rendered.spans, regions = by_row, title = title,
     highlight = highlight, cwd = opts.cwd or (previous and previous.cwd) or vim.fn.getcwd(),
+    toggle_scale = opts.toggle_scale or (previous and previous.toggle_scale),
   }
 end
 
@@ -171,8 +173,18 @@ local function key_reference()
     "Chart keys",
     "Move cursor over a plotted value to inspect it.",
     "gf / Enter  Open the first local file or line at the cursor.",
+    "gl / gL     Switch the y / x axis between linear and log10 (line, scatter, stairs).",
     ":ls and :buffer {number}  List and reopen retained charts.",
   }, "\n"), vim.log.levels.INFO)
+end
+
+local function toggle(b, axis)
+  local chart = charts[b]
+  if not chart or not chart.toggle_scale then
+    vim.notify("straps_chartifier: this chart cannot be redrawn", vim.log.levels.WARN)
+    return
+  end
+  chart.toggle_scale(axis)
 end
 
 local function configure_buffer(b)
@@ -193,6 +205,8 @@ local function configure_buffer(b)
   vim.keymap.set("n", "gf", function() jump(b) end, { buffer = b, desc = "Jump to chart datum file" })
   vim.keymap.set("n", "<CR>", function() jump(b) end, { buffer = b, desc = "Jump to chart datum file" })
   vim.keymap.set("n", "g?", key_reference, { buffer = b, desc = "List chart keys and commands" })
+  vim.keymap.set("n", "gl", function() toggle(b, "y") end, { buffer = b, desc = "Switch the chart y axis between linear and log10" })
+  vim.keymap.set("n", "gL", function() toggle(b, "x") end, { buffer = b, desc = "Switch the chart x axis between linear and log10" })
 end
 
 local function paint(b, chart, ids)

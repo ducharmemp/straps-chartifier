@@ -264,3 +264,84 @@ describe("source resolution", function()
     assert.is_nil(resolve({ "n,v", "a,1" }, { kind = "bar", source = { format = "csv", label = "n", values = values } }))
   end)
 end)
+
+describe("source group_by", function()
+  local buf
+  before_each(function() buf = vim.api.nvim_create_buf(false, true) end)
+  after_each(function() vim.api.nvim_buf_delete(buf, { force = true }) end)
+  local ROWS = { "endpoint,ms,bytes", "/a,10,1", "/b,40,2", "/a,30,3", "/b,20,4", "/a,20,5", "/c,5,6" }
+  local function resolve(input, lines)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines or ROWS)
+    input.source.format, input.source.bufnr = "csv", buf
+    return source.resolve(input)
+  end
+
+  it("aggregates value columns per group in first-appearance order", function()
+    local out, provenance = resolve({ kind = "bar", source = { group_by = "endpoint", aggregate = "mean", values = { "ms", "bytes" } } })
+    assert.same({ "/a", "/b", "/c" }, out.labels)
+    assert.same({ 20, 30, 5 }, out.series[1].values)
+    assert.same({ 3, 3, 6 }, out.series[2].values)
+    assert.matches("%(6 rows, 3 groups, aggregate=mean%)$", provenance)
+    for aggregate, expected in pairs({ sum = { 60, 60, 5 }, median = { 20, 30, 5 }, min = { 10, 20, 5 }, max = { 30, 40, 5 } }) do
+      out = resolve({ kind = "bar", source = { group_by = "endpoint", aggregate = aggregate, values = { "ms" } } })
+      assert.same(expected, out.series[1].values, aggregate)
+    end
+    out = resolve({ kind = "bar", source = { group_by = "endpoint", aggregate = "p90", values = { "ms" } } })
+    assert.is_true(math.abs(out.series[1].values[1] - 28) < 1e-9)
+    assert.same({ 38, 5 }, { out.series[1].values[2], out.series[1].values[3] })
+  end)
+
+  it("counts rows per group without values", function()
+    local out = resolve({ kind = "column", source = { group_by = "endpoint", aggregate = "count" } })
+    assert.same({ { name = "count", values = { 3, 2, 1 } } }, out.series)
+  end)
+
+  it("splits boxplot samples by group", function()
+    local out = resolve({ kind = "boxplot", source = { group_by = "endpoint", values = { "ms" } } })
+    assert.same({ { name = "/a", values = { 10, 30, 20 } }, { name = "/b", values = { 40, 20 } }, { name = "/c", values = { 5 } } },
+      out.series)
+    assert.is_nil(out.labels)
+  end)
+
+  it("lets diverging take two columns for compare", function()
+    local out = resolve({ kind = "diverging", compare = "difference",
+      source = { group_by = "endpoint", aggregate = "sum", values = { "ms", "bytes" } } })
+    assert.equals(2, #out.series)
+    local _, err = resolve({ kind = "diverging", source = { group_by = "endpoint", aggregate = "sum", values = { "ms", "bytes" } } })
+    assert.equals("diverging source requires exactly one value column", err)
+  end)
+
+  it("refuses an aggregate that overflows and reads numeric group keys from JSON", function()
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { [[ [{"g":1,"v":1e308},{"g":1,"v":1e308},{"g":2,"v":3}] ]] })
+    local out, err = source.resolve({ kind = "bar", source = { format = "json", bufnr = buf, group_by = "g", aggregate = "sum",
+      values = { "v" } } })
+    assert.is_nil(out)
+    assert.equals("aggregate sum of column v overflows in group 1", err)
+    out = source.resolve({ kind = "bar", source = { format = "json", bufnr = buf, group_by = "g", aggregate = "mean",
+      values = { "v" } } })
+    assert.same({ "1", "2" }, out.labels)
+    assert.same({ 1e308, 3 }, out.series[1].values)
+  end)
+
+  it("refuses invalid grouping", function()
+    local function refusal(src, kind, expected)
+      local out, err = resolve({ kind = kind or "bar", source = src })
+      assert.is_nil(out)
+      assert.equals(expected, err)
+    end
+    refusal({ group_by = "endpoint", values = { "ms" } }, "bar", "source aggregate is required with group_by for bar")
+    refusal({ aggregate = "sum", label = "endpoint", values = { "ms" } }, "bar", "source aggregate requires group_by")
+    refusal({ group_by = "endpoint", aggregate = "mode", values = { "ms" } }, "bar",
+      "source aggregate must be sum, mean, median, count, min, max, p90, p95 or p99")
+    refusal({ group_by = "endpoint", aggregate = "count", values = { "ms" } }, "bar", "source aggregate=count takes no values")
+    refusal({ group_by = "endpoint", aggregate = "sum", label = "endpoint", values = { "ms" } }, "bar",
+      "source group_by replaces label; pass one of them")
+    refusal({ group_by = "endpoint", values = { "ms" } }, "histogram",
+      "source group_by is only supported for categorical charts and boxplot")
+    refusal({ group_by = "endpoint", aggregate = "mean", x = "bytes", values = { "ms" } }, "scatter",
+      "source group_by is only supported for categorical charts and boxplot")
+    refusal({ group_by = "endpoint", aggregate = "mean", values = { "ms" } }, "boxplot",
+      "boxplot group_by takes no aggregate; each group becomes a series of samples")
+    refusal({ group_by = "region", aggregate = "sum", values = { "ms" } }, "bar", 'source has no column "region"')
+  end)
+end)

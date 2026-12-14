@@ -385,3 +385,28 @@ describe("chart view", function()
     assert.equals(win, api.nvim_get_current_win())
   end)
 end)
+
+describe("scale toggle keys", function()
+  it("call the latest chart's toggle_scale after an update and warn without one", function()
+    local calls = {}
+    local win = api.nvim_get_current_win()
+    local b = view.fill(win, RENDERED, { toggle_scale = function(axis) calls[#calls + 1] = axis end })
+    view.update(b, RENDERED)
+    mapping("gl")
+    mapping("gL")
+    assert.same({ "y", "x" }, calls)
+    local seen = {}
+    local saved = vim.notify
+    vim.notify = function(msg, level) seen[#seen + 1] = { msg, level } end
+    local plain = view.fill(win, RENDERED, {})
+    assert.equals(plain, api.nvim_get_current_buf())
+    mapping("gl")
+    vim.notify = saved
+    assert.same({ { "straps_chartifier: this chart cannot be redrawn", vim.log.levels.WARN } }, seen)
+  end)
+
+  it("rejects a toggle_scale that is not a function", function()
+    assert.has_error(function() view.fill(api.nvim_get_current_win(), RENDERED, { toggle_scale = "y" }) end,
+      "invalid chart toggle_scale option")
+  end)
+end)

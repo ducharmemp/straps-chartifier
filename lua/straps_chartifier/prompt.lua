@@ -15,6 +15,10 @@ values that hold until the next point. Use sparkline for compact trends,
 histogram for sample counts by bin, and boxplot to compare sample distributions.
 Use heatmap for a matrix of values and timeline for start and finish spans.
 
+Let show_chart do the arithmetic: trend fits, stats, transform, compare for
+before/after, source group_by with aggregate, and stat references. Quote the
+numbers its result reports instead of computing or scripting them.
+
 Keep labels short and pass units via unit. Prefer source for existing CSV or
 JSON data. If a command produces the data, run it separately with permission
 and save the output to a file before charting it. show_chart does not run commands.
@@ -31,7 +35,7 @@ Choose the kind from the shape of the data:
   with more than four series, or when the parts are what the reader compares, use column instead.
 - diverging: one delta per label (after minus before, regression minus baseline). Negatives draw left of
   a zero axis in StrapsChartNegative, positives right in StrapsChartPositive, each side scaled to its own
-  extreme. Takes exactly one series; sort="desc" puts the largest gain first.
+  extreme. Takes exactly one series, or two with compare; sort="desc" puts the largest gain first.
 - column: a few categories compared side by side, or several series per category (before/after per file).
   Column width shrinks with the label count; past about 15 labels switch to bar.
 - stacked_column: one column per label, the series stacked bottom to top, scaled to the largest total.
@@ -65,7 +69,8 @@ order. Set explicit bounds when the panes need a common cartesian scale.
 
 Use source instead of direct labels and series when the data already exists as CSV with a header or a
 JSON array of objects. Supply format, path or loaded bufnr, values (the numeric column names), and
-label for categorical data or x for numeric-x charts. Omit label for boxplot and histogram. Timeline
+label for categorical data, x for numeric-x charts, or group_by with aggregate for raw rows. Omit
+values for aggregate="count". Omit label for boxplot and histogram. Timeline
 only takes direct spans. For a loaded buffer, start_line and end_line are 1-based and inclusive, and start_line must include the CSV header.
 If a command produces the data, run it separately under the normal execution gate and save CSV or
 JSON to a file. Pass that file as source.path and check the returned source and row count. show_chart
@@ -75,9 +80,34 @@ calls with literal data. Respect the denial.
 Keep the returned chart_id to update that chart from the same session. Set update to "add_series"
 with complete series and no new labels. Set update to "append_points" with one batch per existing
 series in its original order. For an append, match the original x format and supply new labels if
-the chart has labels. Omit kind and source on updates. Timeline has no updates. Move the cursor
-onto a plotted datum to see original values below its row, including overlaps. Press gf or Enter
+the chart has labels. Updates use the input before transform or compare: a compare chart takes two
+batches (before, then after) and refuses add_series, and a boxplot group_by chart takes one batch of
+raw samples per group. Omit kind and source on updates. Timeline has no updates. Move the cursor
+onto a plotted datum to see its values below its row, with originals after a transform. Press gf or Enter
 for the first valid local file label at the cursor. Use :ls and :buffer to revisit up to 20 charts.
+
+Computed values. show_chart computes these and reports the numbers in its result; quote them rather
+than calculating them yourself or writing a script:
+- trend = { fit } on line or scatter: linear, exponential, power or logarithmic least-squares fits per
+  series, drawn dotted, with coefficients and R² in the result (R² of the log-transformed data for
+  exponential and power). Exponential fits also report growth per x unit and doubling or halving time.
+  trend = { fit = "moving_average", window } on line draws a trailing average. Fits use every point,
+  including points outside xlim and ylim, and are drawn only across each series' own x range.
+- stats = true: n, min, max, mean, median, p90, p95, p99, sample sd and sum per series, after any
+  transform. Boxplots always report quartiles, whiskers and the outlier count.
+- transform: cumulative, delta (drops the first point), index (first value = 100), percent_of_total
+  (share of each series' sum) or percent_of_label (share of each label's total across series, a 100%
+  stack). cumulative, delta and index refuse sort.
+- compare with exactly two series, before then after: difference (after minus before) or percent_change.
+  Use it with diverging to show the change per label; the result names the largest and smallest change.
+- source.group_by with source.aggregate (sum, mean, median, count, min, max, p90, p95, p99) charts raw
+  rows, one per event, as one value per group. count takes no values. For boxplot, group_by without
+  aggregate makes one sample group per distinct value.
+- references entries take stat (mean, median, min, max, p90, p95, p99) and an optional series index
+  instead of value, for example a mean line on a latency plot.
+
+The user can press gl or gL in the chart window to switch the y or x axis between linear and log10. The
+next update's result says when the user set an axis that way.
 
 What goes in the reply next to the chart: the conclusion and the one or two numbers it rests on
 ("parse() takes 68% of the run; the chart ranks the rest"). Do not transcribe the chart into prose.

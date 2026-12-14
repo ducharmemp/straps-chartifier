@@ -235,3 +235,44 @@ describe("Cartesian charts", function()
     assert.equals("* α  * β", out.lines[12])
   end)
 end)
+
+describe("Computed reference lines", function()
+  local function series_input(refs, extra)
+    return vim.tbl_extend("force", input({ xlim = { 0, 10 }, ylim = { 0, 100 }, references = refs,
+      series = { { name = "lat", x = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }, values = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 } },
+        { name = "b", x = { 1, 2 }, values = { 40, 60 } } } }), extra or {})
+  end
+
+  it("resolves a stat to a value and reports it", function()
+    local spec = assert(render.normalize(series_input({ { axis = "y", stat = "mean" } })))
+    assert.equals(5.5, spec.references[1].value)
+    assert.equals("reference y mean of lat = 5.5", table.concat(spec.report, "; "))
+    spec = assert(render.normalize(series_input({ { axis = "y", stat = "max", series = 2 } })))
+    assert.equals(60, spec.references[1].value)
+    spec = assert(render.normalize(series_input({ { axis = "x", stat = "median" } })))
+    assert.equals(5.5, spec.references[1].value)
+  end)
+
+  it("labels the drawn line with the stat", function()
+    local out = draw(series_input({ { axis = "y", stat = "p90", label = "slow" } }, { unit = "ms" }))
+    assert.is_true(contains(out, "y = 9.1 ms (p90 of lat): slow"))
+  end)
+
+  it("refuses invalid stat references", function()
+    invalid(series_input({ { axis = "y", stat = "mean", value = 3 } }), "references[1] takes exactly one of value or stat")
+    invalid(series_input({ { axis = "y", stat = "mode" } }), "references[1].stat must be mean, median, min, max, p90, p95 or p99")
+    invalid(series_input({ { axis = "y", stat = "mean", series = 3 } }), "references[1].series must be an integer from 1 to 2")
+    invalid(series_input({ { axis = "y", value = 3, series = 1 } }), "references[1].series is only used with stat")
+    invalid(series_input({ { axis = "y" } }), "must have axis x or y and exactly one of value or stat")
+    invalid({ kind = "line", labels = { "a", "b" }, series = { { values = { 1, 2 } } },
+      references = { { axis = "x", stat = "mean" } } }, "references[1] on axis x needs numeric x")
+    invalid({ kind = "line", small_multiples = true, labels = { "a", "b" },
+      series = { { values = { 1, 2 } }, { values = { 3, 4 } } }, references = { { axis = "y", stat = "mean" } } },
+      "references[1].stat cannot be combined with small_multiples")
+  end)
+
+  it("refuses a stat reference on a log axis when the referenced series is not positive", function()
+    invalid({ kind = "line", yscale = "log10", labels = { "a", "b" }, series = { { values = { 1, 2 } }, { values = { -5, 1 } } },
+      references = { { axis = "y", stat = "min", series = 2 } } }, "series[2].values[1] must be positive")
+  end)
+end)

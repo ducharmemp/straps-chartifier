@@ -89,6 +89,7 @@ local function confirmation(spec, rendered, id, updated)
   parts[#parts + 1] = (" (%d %s, %d series, %d lines); chart_id=%s"):format(count, noun, #spec.series, #rendered.lines, id)
   if spec.provenance then parts[#parts + 1] = "; " .. spec.provenance end
   if #spec.notes > 0 then parts[#parts + 1] = "; " .. table.concat(spec.notes, "; ") end
+  if spec.report and #spec.report > 0 then parts[#parts + 1] = "; " .. table.concat(spec.report, "; ") end
   return table.concat(parts)
 end
 
@@ -166,8 +167,68 @@ local function track(id, record)
   end
 end
 
-function M.show_chart(input, ctx)
+local function scaled(raw, override)
+  if not override or next(override) == nil then return raw end
+  local copy = vim.deepcopy(raw)
+  for axis, scale in pairs(override) do copy[axis .. "scale"] = scale end
+  return copy
+end
+
+local function normalize_for(record, raw)
   local render = require("straps_chartifier.render")
+  local override = record and record.scale_override
+  if not override or next(override) == nil then return render.normalize(raw, M.config) end
+  local attempts = { override }
+  if override.x and override.y then
+    attempts[#attempts + 1] = { x = override.x }
+    attempts[#attempts + 1] = { y = override.y }
+  end
+  attempts[#attempts + 1] = {}
+  local first_err, last_err
+  for _, keep in ipairs(attempts) do
+    local spec, err = render.normalize(scaled(raw, keep), M.config)
+    if spec then
+      for _, axis in ipairs({ "x", "y" }) do
+        if keep[axis] then
+          spec.report[#spec.report + 1] = ("%s axis %s (set in the chart window)"):format(axis, keep[axis])
+        elseif override[axis] then
+          spec.report[#spec.report + 1] = ("%s axis back to %s: %s"):format(axis, raw[axis .. "scale"] or "linear", first_err)
+        end
+      end
+      return spec, nil, keep
+    end
+    first_err, last_err = first_err or err, err
+  end
+  return nil, last_err
+end
+
+local function render_spec(spec)
+  local ok, rendered, render_err = pcall(require("straps.registry").call, "fn.chartifier_render", spec)
+  if not ok then return nil, rendered end
+  if type(rendered) ~= "table" then return nil, render_err or "renderer did not return a chart" end
+  return rendered
+end
+
+local function toggle_scale(record, axis)
+  local function warn(msg) vim.notify("straps_chartifier: " .. tostring(msg), vim.log.levels.WARN) end
+  if not record.buf or not vim.api.nvim_buf_is_loaded(record.buf) then return warn("this chart cannot be redrawn") end
+  local override = vim.deepcopy(record.scale_override or {})
+  local base = record.input[axis .. "scale"] or "linear"
+  local target = (override[axis] or base) == "log10" and "linear" or "log10"
+  override[axis] = target ~= base and target or nil
+  local spec, err = require("straps_chartifier.render").normalize(scaled(record.input, override), M.config)
+  if not spec then return warn(("cannot switch %s to %s: %s"):format(axis, target, err)) end
+  spec.provenance = record.shown_provenance
+  if not spec.width_given then spec.width = math.min(spec.width, record.width) end
+  local rendered, render_err = render_spec(spec)
+  if not rendered then return warn(render_err) end
+  local ok, update_err = pcall(require("straps_chartifier.view").update, record.buf, rendered,
+    { title = spec.title, highlight = M.config.highlight })
+  if not ok then return warn(update_err) end
+  record.scale_override = override
+end
+
+function M.show_chart(input, ctx)
   local view = require("straps_chartifier.view")
   local function refusal(err) return "show_chart: " .. tostring(err) end
   if type(input) ~= "table" then return refusal("input must be an object") end
@@ -188,8 +249,8 @@ function M.show_chart(input, ctx)
     raw, provenance = require("straps_chartifier.source").resolve(input)
     if not raw then return refusal(provenance) end
   end
-  local spec
-  spec, err = render.normalize(raw, M.config)
+  local spec, kept
+  spec, err, kept = normalize_for(record, raw)
   if not spec then return refusal(err) end
   spec.provenance = provenance
 
@@ -206,10 +267,8 @@ function M.show_chart(input, ctx)
     win, created = window, is_new
     if not spec.width_given then spec.width = math.max(20, math.min(spec.width, view.text_width(win))) end
   end
-  local registry = require("straps.registry")
-  local ok, rendered, render_err = pcall(registry.call, "fn.chartifier_render", spec)
-  if not ok then return fail(rendered) end
-  if type(rendered) ~= "table" then return fail(render_err or "renderer did not return a chart") end
+  local rendered, render_err = render_spec(spec)
+  if not rendered then return fail(render_err) end
   if spec.kind == "histogram" then
     local values = spec.series[1].values
     spec.bin_count = spec.bins
@@ -218,19 +277,25 @@ function M.show_chart(input, ctx)
   if spec.kind == "histogram" or spec.kind == "scatter" then raw.labels = nil end
   local opts = { title = spec.title, highlight = M.config.highlight }
   local filled, buf
+  local fresh = {}
   if record then
     filled, buf = pcall(view.update, record.buf, rendered, opts)
   else
     opts.cwd = vim.fn.getcwd()
+    opts.toggle_scale = function(axis) toggle_scale(fresh, axis) end
     filled, buf = pcall(view.fill, win, rendered, opts)
   end
   if not filled then return fail(buf) end
   if record then
     record.input = raw
+    record.shown_provenance = provenance
+    if kept then record.scale_override = kept end
   else
     next_id = next_id + 1
     id = tostring(next_id)
-    track(id, { buf = buf, owner = owner, width = spec.width, input = vim.deepcopy(raw), provenance = provenance })
+    fresh.buf, fresh.owner, fresh.width, fresh.input = buf, owner, spec.width, vim.deepcopy(raw)
+    fresh.provenance, fresh.shown_provenance = provenance, provenance
+    track(id, fresh)
   end
   return confirmation(spec, rendered, id, record ~= nil)
 end

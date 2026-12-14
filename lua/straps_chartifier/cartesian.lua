@@ -1,3 +1,5 @@
+local stats = require("straps_chartifier.stats")
+
 local M = {}
 
 local kinds = { line = true, scatter = true, stairs = true }
@@ -6,6 +8,9 @@ local styles = { braille = { 2, 4 }, block = { 1, 1 }, ascii = { 1, 1 } }
 local braille_bits = { { 1, 2, 4, 64 }, { 8, 16, 32, 128 } }
 local log_limit = math.log10(1.7976931348623157e308)
 local log_min = math.log10(5e-324)
+local trend_fits = { linear = true, exponential = true, power = true, logarithmic = true, moving_average = true }
+local reference_stats = { mean = true, median = true, min = true, max = true, p90 = true, p95 = true, p99 = true }
+local trend_only = "trend is only supported for line and scatter"
 
 local function finite(n)
   return type(n) == "number" and n == n and math.abs(n) < math.huge
@@ -25,8 +30,72 @@ local function text(s)
   return type(s) == "string" and s ~= "" and not s:find("%c")
 end
 
+local function validate_trend(spec, input)
+  local trend = input.trend
+  if trend == nil then return true end
+  if spec.kind == "stairs" then return nil, trend_only end
+  if type(trend) ~= "table" or not trend_fits[trend.fit] then
+    return nil, "trend.fit must be linear, exponential, power, logarithmic or moving_average"
+  end
+  for key in pairs(trend) do
+    if key ~= "fit" and key ~= "window" then return nil, "trend accepts only fit and window" end
+  end
+  if input.sort ~= nil and input.sort ~= "none" then return nil, "trend cannot be combined with sort" end
+  local moving = trend.fit == "moving_average"
+  if moving and spec.kind ~= "line" then return nil, "trend.fit=moving_average is only supported for line" end
+  if not moving and trend.window ~= nil then return nil, "trend.window is only used by moving_average" end
+  for i, series in ipairs(spec.series) do
+    local where = ("series[%d]"):format(i)
+    if moving then
+      local w = trend.window
+      if not finite(w) or w % 1 ~= 0 or w < 2 or w >= #series.values then
+        return nil, ("trend.window must be an integer from 2 to %d for %s"):format(#series.values - 1, where)
+      end
+      series.fit = { kind = "moving_average", window = w, averages = stats.moving_average(series.values, w) }
+    else
+      local xs, distinct = {}, false
+      for j, y in ipairs(series.values) do
+        local x = series.x and series.x[j] or j
+        xs[j] = x
+        if x ~= xs[1] then distinct = true end
+        if (trend.fit == "exponential" or trend.fit == "power") and y <= 0 then
+          return nil, ("%s.values[%d] must be positive for a %s trend"):format(where, j, trend.fit)
+        end
+        if (trend.fit == "power" or trend.fit == "logarithmic") and x <= 0 then
+          return nil, ("%s.x[%d] must be positive for a %s trend"):format(where, j, trend.fit)
+        end
+      end
+      if not distinct then return nil, where .. " needs at least two distinct x values for a trend" end
+      local fit = stats.fit(trend.fit, xs, series.values)
+      if not finite(fit.ln_a or fit.a) or not finite(fit.b) or not finite(fit.r2) then
+        return nil, where .. " has no finite " .. trend.fit .. " fit"
+      end
+      fit.lo, fit.hi = math.huge, -math.huge
+      for _, x in ipairs(xs) do fit.lo, fit.hi = math.min(fit.lo, x), math.max(fit.hi, x) end
+      series.fit = fit
+    end
+  end
+  return true
+end
+
+local function resolve_stat(spec, ref, where)
+  if ref.value ~= nil then return nil, where .. " takes exactly one of value or stat" end
+  if not reference_stats[ref.stat] then return nil, where .. ".stat must be mean, median, min, max, p90, p95 or p99" end
+  if spec.small_multiples then return nil, where .. ".stat cannot be combined with small_multiples" end
+  local index = ref.series or 1
+  if not finite(index) or index % 1 ~= 0 or index < 1 or index > #spec.series then
+    return nil, ("%s.series must be an integer from 1 to %d"):format(where, #spec.series)
+  end
+  local series = spec.series[index]
+  local data = series.values
+  if ref.axis == "x" then data = series.x end
+  if not data then return nil, where .. " on axis x needs numeric x" end
+  return stats.stat(ref.stat, data), ref.stat .. " of " .. series.name
+end
+
 function M.validate(spec, input)
   if not kinds[spec.kind] then
+    if input.trend ~= nil then return nil, trend_only end
     for _, key in ipairs(options) do
       if input[key] ~= nil then return nil, key .. " is only supported for line, scatter and stairs" end
     end
@@ -78,14 +147,25 @@ function M.validate(spec, input)
   spec.references = {}
   for i, ref in ipairs(input.references or {}) do
     local where = ("references[%d]"):format(i)
-    if type(ref) ~= "table" or (ref.axis ~= "x" and ref.axis ~= "y") or not finite(ref.value) then
-      return nil, where .. " must have axis x or y and a finite value"
+    if type(ref) ~= "table" or (ref.axis ~= "x" and ref.axis ~= "y") then
+      return nil, where .. " must have axis x or y and exactly one of value or stat"
     end
+    local value, derived = ref.value, nil
+    if ref.stat ~= nil then
+      value, derived = resolve_stat(spec, ref, where)
+      if not value then return nil, derived end
+    elseif ref.series ~= nil then
+      return nil, where .. ".series is only used with stat"
+    end
+    if not finite(value) then return nil, where .. " must have axis x or y and exactly one of value or stat" end
     if ref.label ~= nil and not text(ref.label) then return nil, where .. ".label must be non-empty single-line text" end
-    if spec[ref.axis .. "scale"] == "log10" and ref.value <= 0 then
+    if spec[ref.axis .. "scale"] == "log10" and value <= 0 then
       return nil, where .. ".value must be positive on a log10 axis"
     end
-    spec.references[i] = { axis = ref.axis, value = ref.value, label = ref.label }
+    spec.references[i] = { axis = ref.axis, value = value, label = ref.label, derived = derived }
+    if derived then
+      spec.report[#spec.report + 1] = ("reference %s %s = %s"):format(ref.axis, derived, stats.number(value))
+    end
   end
 
   if input.annotations ~= nil and not array(input.annotations) then return nil, "annotations must be an array" end
@@ -100,7 +180,7 @@ function M.validate(spec, input)
     end
     spec.annotations[i] = { x = note.x, y = note.y, text = note.text }
   end
-  return true
+  return validate_trend(spec, input)
 end
 
 local function round(n)
@@ -230,7 +310,21 @@ end
 local function reference_text(spec, ref)
   local unit
   if ref.axis == "x" then unit = spec.x_unit else unit = spec.unit end
-  return ref.axis .. " = " .. exact(ref.value, unit)
+  if not ref.derived then return ref.axis .. " = " .. exact(ref.value, unit) end
+  local text = stats.number(ref.value)
+  if unit then text = text .. (unit:match("^%a") and " " or "") .. unit end
+  return ref.axis .. " = " .. text .. " (" .. ref.derived .. ")"
+end
+
+local function trend_label(fit, ascii)
+  local text
+  if fit.kind == "moving_average" then
+    text = ("moving average, window %d"):format(fit.window)
+  else
+    text = ("%s %s (R² %s)"):format(fit.kind, stats.describe(fit), stats.number(fit.r2))
+  end
+  if ascii then text = text:gsub("·", "*"):gsub("²", "^2"):gsub("−", "-") end
+  return text
 end
 
 local function axis_ticks(axis, count, h, unit)
@@ -246,12 +340,17 @@ local function axis_ticks(axis, count, h, unit)
   return ticks
 end
 
-local function plot_segment(grid, x0, y0, x1, y1, owner)
+local function plot_segment(grid, x0, y0, x1, y1, owner, dotted)
   local dx, dy = math.abs(x1 - x0), -math.abs(y1 - y0)
   local sx, sy = x0 < x1 and 1 or -1, y0 < y1 and 1 or -1
   local err = dx + dy
   while true do
-    grid[y0][x0] = owner
+    if not dotted then
+      grid[y0][x0] = owner
+    elseif not dotted.last or dotted.last[1] ~= x0 or dotted.last[2] ~= y0 then
+      if dotted.n % 2 == 0 then grid[y0][x0], dotted.drawn = owner, { x0, y0 } end
+      dotted.n, dotted.last = dotted.n + 1, { x0, y0 }
+    end
     if x0 == x1 and y0 == y1 then break end
     local e2 = 2 * err
     if e2 >= dy then err, x0 = err + dy, x0 + sx end
@@ -331,8 +430,8 @@ function M.render(out, spec, h)
   end
   local width = math.max(2, spec.width - gutter - 1)
   local maxx = width * sx - 1
-  local grid, marks, data, backdrop, overlays = {}, {}, {}, {}, {}
-  for y = 0, maxy do grid[y] = {} end
+  local grid, trend, marks, data, backdrop, overlays = {}, {}, {}, {}, {}, {}
+  for y = 0, maxy do grid[y], trend[y] = {}, {} end
   for r = 0, height - 1 do marks[r], data[r], backdrop[r], overlays[r] = {}, {}, {}, {} end
   local function pixel_x(x) return round(fraction(x, xa.lo, xa.hi) * maxx) end
   local function cell_x(x) return math.floor(pixel_x(x) / sx) end
@@ -401,6 +500,7 @@ function M.render(out, spec, h)
         end
         local label = spec.labels and spec.labels[i]
         local content = s.name .. ": x = " .. exact(xval, spec.x_unit) .. ", y = " .. exact(yval, spec.unit)
+        if s.original and s.original[i] then content = content .. " (" .. s.original[i] .. ")" end
         local r, c = math.floor(iy / sy), math.floor(ix / sx)
         inspect(r, c, content, label)
         marks[r][c] = true
@@ -409,6 +509,43 @@ function M.render(out, spec, h)
         positions[#positions + 1], labels[#labels + 1] = cell_x(x), spec.labels[i]
       end
       px, py = x, y
+    end
+  end
+
+  for owner, s in ipairs(spec.series) do
+    local fit = s.fit
+    if fit then
+      local state, prev = { n = 0 }, nil
+      local function visit(x, y)
+        local tx, ty
+        if y and finite(y) and (ya.scale ~= "log10" or y > 0) and (xa.scale ~= "log10" or x > 0) then
+          tx, ty = transform(x, xa.scale), transform(y, ya.scale)
+        end
+        if not (tx and finite(tx) and finite(ty)) then
+          prev = nil
+          return
+        end
+        if prev then
+          local a, b, c, d = clip(prev[1], prev[2], tx, ty, xa, ya)
+          if a then plot_segment(trend, pixel_x(a), pixel_y(b), pixel_x(c), pixel_y(d), owner, state) end
+        end
+        prev = { tx, ty }
+      end
+      if fit.kind == "moving_average" then
+        for i = fit.window, #s.values do visit(s.x and s.x[i] or i, fit.averages[i]) end
+      else
+        local lo = math.max(xa.lo, transform(fit.lo, xa.scale))
+        local hi = math.min(xa.hi, transform(fit.hi, xa.scale))
+        if lo <= hi then
+          for p = pixel_x(lo), pixel_x(hi) do
+            local x = invert(xa, math.max(lo, math.min(hi, blend(xa.lo, xa.hi, p / math.max(1, maxx)))))
+            visit(x, fit.predict(x))
+          end
+        end
+      end
+      if state.drawn then
+        inspect(math.floor(state.drawn[2] / sy), math.floor(state.drawn[1] / sx), s.name .. " trend: " .. trend_label(fit, ascii))
+      end
     end
   end
 
@@ -427,13 +564,20 @@ function M.render(out, spec, h)
     local parts, spans, col = { prefix }, {}, #prefix
     local row = #out.lines
     for c = 0, width - 1 do
-      local bits, owner = 0, nil
+      local bits, owner, trend_owner, trend_bits = 0, nil, nil, {}
       for dx = 0, sx - 1 do
         for dy = 0, sy - 1 do
+          local bit = braille_bits[dx + 1][dy + 1]
           local dot = grid[r * sy + dy][c * sx + dx]
-          if dot then bits, owner = bits + braille_bits[dx + 1][dy + 1], dot end
+          local tdot = trend[r * sy + dy][c * sx + dx]
+          if dot then
+            bits, owner = bits + bit, dot
+          elseif tdot then
+            trend_bits[tdot], trend_owner = (trend_bits[tdot] or 0) + bit, tdot
+          end
         end
       end
+      bits = bits + (trend_bits[owner or trend_owner] or 0)
       local above = overlays[r][c]
       local glyph, group = " ", nil
       if above and (above[2] ~= "StrapsChartAxis" or not owner) then
@@ -441,6 +585,9 @@ function M.render(out, spec, h)
       elseif owner then
         glyph = style == "braille" and utf8_braille(bits) or (ascii and (marks[r][c] and "*" or "o") or "█")
         group = h.series_group(owner)
+      elseif trend_owner then
+        glyph = style == "braille" and utf8_braille(bits) or (ascii and "~" or "░")
+        group = h.series_group(trend_owner)
       elseif backdrop[r][c] then
         glyph, group = ascii and "." or "·", "StrapsChartAxis"
       end
@@ -468,6 +615,13 @@ function M.render(out, spec, h)
   for _, note in ipairs(spec.annotations) do
     if not outside(transform(note.x, xa.scale), transform(note.y, ya.scale), xa, ya) then
       h.add_line(out, (ascii and "@ " or "◆ ") .. note.text)
+    end
+  end
+  local trend_glyph = ascii and "~" or (style == "block" and "░" or "┄")
+  for i, s in ipairs(spec.series) do
+    if s.fit then
+      h.add_line(out, trend_glyph .. " " .. s.name .. ": " .. trend_label(s.fit, ascii),
+        { { 0, #trend_glyph, h.series_group(i) } })
     end
   end
   draw_legend(out, spec, h)

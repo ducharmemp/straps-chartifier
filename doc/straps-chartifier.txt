@@ -1,110 +1,551 @@
-*straps-chartifier.txt* Charts for Straps agents
+*straps-chartifier.txt*  Text charts for Straps agents
 
-*straps-chartifier* *straps-chartifier-setup*
-After installing Straps and this plugin on runtimepath: >lua
-  require("straps").setup()
-  require("straps_chartifier").setup({ split = "vertical" })
+                                                           *straps-chartifier*
+The agent draws numeric results as text charts in a split beside the
+transcript. An extension for Straps (|straps|). License: MIT.
+
+==============================================================================
+CONTENTS                                          *straps-chartifier-contents*
+
+  1. Introduction ......................... |straps-chartifier-intro|
+     Data and cost ........................ |straps-chartifier-data|
+  2. Requirements ......................... |straps-chartifier-requirements|
+  3. Installation ......................... |straps-chartifier-install|
+  4. Usage ................................ |straps-chartifier-usage|
+  5. Chart windows and keys ............... |straps-chartifier-commands|
+  6. The show_chart tool .................. |straps-chartifier-tools|
+     Kinds ................................ |straps-chartifier-kinds|
+     CSV and JSON sources ................. |straps-chartifier-source|
+     Axes and separate panes .............. |straps-chartifier-axes|
+     Updating a chart ..................... |straps-chartifier-updates|
+     Computed values ...................... |straps-chartifier-computed|
+  7. Configuration ........................ |straps-chartifier-config|
+  8. Highlight groups ..................... |straps-chartifier-highlights|
+  9. Status and health .................... |straps-chartifier-status|
+  10. Registry entries .................... |straps-chartifier-registry|
+
+==============================================================================
+1. INTRODUCTION                                      *straps-chartifier-intro*
+
+When a result is numeric and comparative (counts per file, timings before and
+after, sizes, a distribution, a value over time), the agent draws it as a
+text chart. The chart opens in a scratch split beside the transcript, with
+one highlight group per series, and the agent's reply keeps the one or two
+numbers the decision depends on. Example: >
+    Parse time
+    lexer │█████████████████ 40 ms
+    señal │████████▌         20 ms
+    ast   │                  0 ms
 <
-The Lua module keeps its underscore name. setup(opts) returns the module.
-Unknown keys and invalid types raise errors before configuration changes.
-Options: max_width (integer >= 20, default 100), height (integer 1..40,
-default 8), max_bars (integer >= 1, default 60), highlight (boolean, true),
-prompt_layer (boolean, true), split (vertical or horizontal, vertical).
-Call setup after Straps setup so the prompt section registers after core layers.
+straps-chartifier registers a `show_chart` tool, a "# Charts" section in the
+system prompt and a `skill.charting` entry. The prompt section and the skill
+tell the agent to call the tool for such results.
 
-*straps-chartifier-commands*
-This plugin defines no Ex commands. Use the agent tool or the module's Lua
-show_chart() function. A new chart reuses the chart split in the current tab
-or opens one if none is visible. Chartifier keeps up to 20 listed scratch
-buffers (filetype strapschart). Use :ls and :buffer {number} to revisit them.
-Press g? in a chart for the key reference.
-Move the cursor onto a plotted datum to see its original value below the
-chart row. The inspector lists overlapping marks in order. Press gf or
-<Enter> to open the first valid local file or file:line label at the cursor.
-Relative paths use the chart's original working directory.
+                          *straps-chartifier-data* *straps-chartifier-privacy*
+straps-chartifier makes no network requests of its own. Straps sends this
+extension's tool definition, tool results and prompt text to your session's
+provider with the rest of the session; the extension sends nothing else and
+costs nothing on its own.
 
-*straps-chartifier-tools* *tool.show_chart*
-A new chart needs kind and data. Pass series with {name?, values, x?}
-records and one label per value for categorical charts. bar, stacked,
-column and stacked_column require nonnegative values. diverging takes
-exactly one series. sparkline draws one row per series. histogram bins a
-single array of raw samples (bins defaults to 10); omit labels.
+==============================================================================
+2. REQUIREMENTS                               *straps-chartifier-requirements*
 
-line connects points. scatter requires an x array per series; omit labels.
-stairs holds each value until the next x coordinate. For line and stairs,
-pass labels for an ordered axis or supply x for every series. With numeric
-x, labels are optional and stairs requires nondecreasing x.
+- Neovim 0.11 or newer.
+- Straps on 'runtimepath'.
+- The source argument needs a Straps revision that has the straps.tabular
+  module (|straps-tabular|). Straps commit 46a1a48 (2026-12-13) added it.
+  Charts without source work on older revisions.
 
-boxplot draws a distribution per series on a shared axis. Supply nonempty
-sample arrays (lengths may differ) and omit labels. heatmap uses labels
-for rows and series for columns, with one value per row in each series.
-timeline takes spans with {label, start, finish} and 0 <= start <= finish.
-Omit series and labels for timeline.
+==============================================================================
+3. INSTALLATION          *straps-chartifier-setup* *straps-chartifier-install*
 
-Optional fields include title, unit, split, width and height. width clamps
-to 20..max_width; height clamps to 1..40. The result reports a clamp. sort
-orders supported categorical charts by the first series, or by the total
-for stacked kinds. Invalid input returns "show_chart: <reason>" without
-replacing the chart.
+straps-suite includes this extension as `extensions.chartifier`
+(|straps-suite-chartifier|). Under straps-suite, the suite performs
+registration: its prepare() stops the plugin script from registering, and
+its setup() calls setup() here with the suite's settings.
 
-The ordinary Straps confirmation gate treats show_chart as read. Straps
-contextual authorization currently denies show_chart before rendering or
-reading source data, even for literal input.
+Manual install ~
+Put Straps and this repository on 'runtimepath', then call setup() after
+Straps setup: >lua
+    require("straps").setup()
+    require("straps_chartifier").setup({ split = "vertical" })
+<
+setup(opts) returns the module. Unknown keys and invalid types raise errors
+before the configuration changes. setup() warns with
+"straps_chartifier: <reason>" when registration is incomplete.
 
-*straps-chartifier-source*
-Use source instead of series and labels. Supply format (csv or json),
-values (one numeric column name per series), and either a regular file
-path or a loaded bufnr. For categorical data, supply label. For scatter or
-numeric-x line and stairs, supply x. Omit label for boxplot and histogram.
-A histogram takes one value column. A timeline takes spans only. CSV
-requires a header with unique names. JSON requires an array of row objects.
-A numeric column takes JSON numbers or strings holding a decimal number;
-a label column takes text or numbers.
+                                                *straps_chartifier.register()*
+The order matters for the prompt section. Straps composes the system prompt
+from fn.system_prompt_layer.* entries in registration order, so register()
+defines fn.system_prompt_layer.chartifier only once Straps' own layers
+exist. The plugin file registers at load and again on VimEnter, which
+covers a Straps whose setup() ran at startup. A Straps loaded later needs
+the explicit setup() call.
 
-A loaded buffer matching path takes precedence over the file on disk.
-start_line and end_line set inclusive 1-based bounds on a loaded buffer.
-Omit either bound to use the start or end of the buffer. Include the CSV
-header or the complete JSON array in the range. Source limits are 1 MiB,
-10,000 data rows and 100 value columns. A UTF-8 byte-order mark at the
-start is dropped. source needs a Straps revision with straps.tabular, which
-reads and parses the file or buffer; on an older Straps a source call is
-refused with "source requires a straps revision with straps.tabular", and
-charts without source still work.
+lazy.nvim: >lua
+    {
+      'ducharmemp/straps-chartifier',
+      lazy = false,
+      dependencies = { 'ducharmemp/straps' },
+      main = 'straps_chartifier',
+      opts = {},
+    }
+<
+Keep your Straps spec with its setup() call; lazy.nvim runs it before this
+extension's setup.
+
+vim.pack (requires Neovim 0.12): >lua
+    vim.pack.add({
+      'https://github.com/ducharmemp/straps',
+      'https://github.com/ducharmemp/straps-chartifier',
+    })
+    require('straps').setup()
+    require('straps_chartifier').setup()
+<
+Nixvim: add the flake inputs >nix
+    {
+      inputs.straps.url = "github:ducharmemp/straps";
+      inputs.straps-chartifier.url = "github:ducharmemp/straps-chartifier";
+    }
+<
+and in your Nixvim configuration, import the module next to the Straps
+module: >nix
+    {
+      imports = [
+        inputs.straps.nixvimModules.default
+        inputs.straps-chartifier.nixvimModules.default
+      ];
+      plugins.straps.enable = true;
+      plugins.straps-chartifier.enable = true;
+      plugins.straps-chartifier.settings.split = "horizontal";
+    }
+<
+The module passes plugins.straps-chartifier.settings to setup() unchanged and
+runs setup() after Straps' setup with lib.mkAfter. Set
+plugins.straps-chartifier.package to use another build.
+
+trynix is a flake package that starts Neovim with Straps and this extension
+configured: >sh
+    nix run github:ducharmemp/straps-chartifier#trynix
+<
+This trynix pins a Straps without straps.tabular, so CSV and JSON sources fail
+there. To try them, use the suite's trynix. Without a key for TypeSafe, a
+third-party rating service, the suite's classifier denies every tool call it
+assesses; with a key it sends agent tool calls to TypeSafe, and some of them
+to Anthropic or OpenAI under your login. Enter the key with
+`read -rs TYPESAFE_API_KEY && export TYPESAFE_API_KEY` first. Then run: >sh
+    nix run github:ducharmemp/straps-suite#trynix
+<
+==============================================================================
+4. USAGE              *straps-chartifier-usage* *straps-chartifier-quickstart*
+
+Chart a comparison ~
+Ask for numbers that compare: "Time each parser stage and show the result."
+The agent calls show_chart and a chart opens in a split. The reply names the
+one or two numbers that matter.
+
+Chart a CSV file ~
+If the data comes from a command, the agent runs the command with the normal
+Straps execution permissions and saves its CSV or JSON output to a file. It
+then calls show_chart with that file as source. Check the source and the row
+count in the tool result and the chart. See |straps-chartifier-source|.
+
+Update a chart in place ~
+Each result includes chart_id. Ask the agent to add a series or new points
+to that chart; it calls show_chart with chart_id and update. See
+|straps-chartifier-updates|.
+
+==============================================================================
+5. CHART WINDOWS AND KEYS                         *straps-chartifier-commands*
+                                                      *straps-chartifier-keys*
+
+This extension defines no Ex commands. Use the agent tool or the module's
+Lua function |straps_chartifier.show_chart()|.
+
+A new chart reuses the chart split in the current tab, or opens one if none
+is visible. Chartifier keeps up to 20 listed scratch buffers (filetype
+strapschart) in memory. Find them with :ls and reopen one with
+:buffer {number}. The chart winbar shows "g? keys".
+
+Keys in a chart buffer:
+  g?        Show the key reference.
+  gf, <CR>  Open the first valid local path or path:line label at the
+            cursor. Relative paths resolve from the working directory where
+            the chart was created.
+  gl        Switch the y axis between linear and log10.
+  gL        Switch the x axis between linear and log10. Needs numeric x.
+
+gl and gL work on line, scatter and stairs charts that show_chart drew.
+When the data, limits, references, annotations or zero_y do not allow
+log10, a warning names the reason and the chart does not change. See
+|straps-chartifier-updates| for how the setting interacts with updates.
+
+Move the cursor onto a plotted datum to see its value below the chart row;
+after a transform or compare, the original values follow in parentheses.
+The last cell of a trend line shows the fit. When marks overlap, the
+inspector lists their values in order.
+
+==============================================================================
+6. THE SHOW_CHART TOOL             *straps-chartifier-tools* *tool.show_chart*
+
+A new chart needs kind and data. Pass direct data as
+series = [{ name?, values, x? }] with one labels entry per value for
+categorical charts. For numeric-x line and stairs, supply x for every series
+and omit labels unless you want point labels.
+
+Optional fields: title, unit, width, height, split and sort. width clamps to
+20 through max_width and height to 1 through 40; the result reports any
+clamp. sort = "asc" or "desc" orders supported categorical charts by the
+first series, or by the row total for the stacked kinds. Invalid input
+returns "show_chart: <reason>" without replacing the chart. trend, stats,
+transform and compare are described in |straps-chartifier-computed|.
+
+The ordinary Straps confirmation gate treats show_chart as capability read.
+Straps contextual authorization (|straps-contextual-authorization|)
+currently denies show_chart before it draws a chart or reads source data,
+including calls that contain only literal values. Straps also refuses to
+construct a contextual session while fn.system_prompt_layer.chartifier is
+registered, and the extension registers it together with show_chart.
+prompt_layer = false does not remove the entry, so a contextual session
+cannot start while straps-chartifier is loaded.
+
+------------------------------------------------------------------------------
+KINDS                                                *straps-chartifier-kinds*
+
+bar             One horizontal bar per label, eighth-cell precision. Several
+                series stack as sub-rows under each label. Values >= 0.
+stacked         One horizontal bar per label with the series laid end to
+                end, each segment in its own highlight group, the row total
+                printed. sort orders by the total. Values >= 0.
+diverging       One series of deltas. Negatives draw left of a zero axis in
+                StrapsChartNegative, positives right in StrapsChartPositive,
+                each side scaled to its own extreme, values signed. Exactly
+                one series, or two with compare. Any number.
+column          Vertical columns, one gutter with the maximum and 0. Labels
+                sit under the axis, or are numbered with a legend when they
+                do not fit. Values >= 0.
+stacked_column  One column per label, the series stacked bottom to top and
+                scaled to the largest total. sort orders by the total.
+                Values >= 0.
+line            Connected points over category positions or numeric x
+                coordinates. Finite values, optional x per series.
+scatter         Points for two numeric variables on shared axes. Finite
+                values and an x array of the same length per series; omit
+                labels.
+sparkline       One row per series: "name ▁▃█▁ min..max", scaled to the
+                series' own range. Any number.
+histogram       One series of raw samples, binned by the tool (bins,
+                default 10), drawn as a bar chart of counts. Omit labels.
+                Any number.
+stairs          Holds each value until the next x coordinate, then draws the
+                change. Finite values; with numeric x, x must be
+                nondecreasing.
+boxplot         One distribution per series on a shared scale, with
+                quartiles, median, whiskers and outliers. One nonempty
+                sample array per group (lengths may differ); omit labels.
+heatmap         A numeric matrix with one row per label and one column per
+                series. Cell background colors run from the matrix minimum
+                to its maximum. One finite value per row in each series.
+timeline        One horizontal time span per row on a shared scale. spans
+                takes { label, start, finish } records with
+                0 <= start <= finish. Omit series and labels.
+
+------------------------------------------------------------------------------
+CSV AND JSON SOURCES                                *straps-chartifier-source*
+
+Use source instead of series and labels: >json
+    {
+      "kind": "line",
+      "title": "Parse time per iteration",
+      "unit": "ms",
+      "source": { "format": "csv", "path": "timings.csv",
+                  "x": "iteration", "values": ["parse_ms"] }
+    }
+<
+Fields of source:
+- format: csv or json.
+- values: numeric column names, one per series. Omit with aggregate count.
+  With boxplot group_by, the one column splits into one series per group.
+- label: the label column, for categorical data.
+- x: the x column, for scatter and for numeric-x line and stairs.
+- group_by: a column whose distinct values become the labels, in
+  first-appearance order. Replaces label.
+- aggregate: sum, mean, median, count, min, max, p90, p95 or p99; how
+  group_by combines each value column. count takes no values and draws one
+  series named count.
+- path: a regular file, or bufnr: a loaded buffer.
+- start_line, end_line: 1-based inclusive bounds on a loaded buffer. Omit
+  either bound to use the start or end of the buffer.
+
+CSV needs a header with unique column names. JSON must be an array of row
+objects. A numeric column takes JSON numbers or strings holding a decimal
+number, as show_table and show_tree read them. A label column takes text or
+numbers. A mapped column the source lacks is refused with
+"source has no column "<name>"". Omit label for a histogram or boxplot. A
+histogram takes one numeric column. A timeline takes direct spans only.
+
+group_by works for the categorical kinds and boxplot. Categorical kinds
+need aggregate. For boxplot, pass group_by with one value column and no
+aggregate; each group becomes one sample series, and groups may differ in
+size. Numeric-x kinds and histogram refuse group_by. The provenance line
+reads "<source> (N rows, G groups, aggregate=mean)", or
+"<source> (N rows, G groups)" for boxplot. An aggregate that overflows is
+refused with the group named.
+
+A loaded buffer matching path takes precedence over the file on disk,
+including unsaved edits. Include the CSV header or the complete JSON array
+in the line range. Do not combine source with direct labels or series.
+
+Source limits are 1 MiB, 10,000 data rows and 100 value columns; the chart
+kind's limits also apply. A UTF-8 byte-order mark at the start of the source
+is dropped, and control characters in a refusal reason are escaped.
+
+Straps' straps.tabular module reads and parses the source. On a Straps
+revision without it, a source call is refused with
+"source requires a straps revision with straps.tabular", and charts without
+source still work.
 
 To chart command output, run the command separately under the normal
-execution gate and save CSV or JSON to a file. Call show_chart with the
-file as source.path. Verify the source and row count in the result and
-chart. Direct command execution from show_chart is deferred.
+execution gate and save CSV or JSON to a file. Call show_chart with the file
+as source.path. Check the source and row count in the result and the chart.
+show_chart reads the file or buffer and runs no command. Direct command
+execution from show_chart is deferred.
 
-*straps-chartifier-axes*
-line, scatter and stairs accept xlim and ylim (increasing [low, high]
-pairs), xscale and yscale (linear by default, or log10), zero_y, ticks
-(requested count, 2..10), grid, and style (braille, block or ascii). Log
-axes need positive coordinates and bounds; log x needs numeric x. zero_y
-requires linear y and an explicit ylim that includes zero, if supplied.
-Pass unit and x_unit for axis units. references adds lines from
-{axis, value, label?} records; annotations places {x, y, text} at data
-coordinates. Without numeric x, x coordinates are 1-based label positions.
+A guard on read_file does not see or block a source read: straps.tabular
+opens the file itself, and a guard sees only the show_chart call. A bufnr
+source reads any loaded buffer, including unnamed scratch buffers that
+read_file cannot reach. A guard that limits what the agent reads must also
+inspect source.path and source.bufnr in show_chart input (|straps-guards|).
 
-Use small_multiples for 2..12 categorical series in bar, stacked,
-column, stacked_column, line, stairs or sparkline. Each series has its
-own pane and can supply a unit. Label order stays the same across panes.
+------------------------------------------------------------------------------
+AXES AND SEPARATE PANES                               *straps-chartifier-axes*
 
-*straps-chartifier-updates*
-A new chart returns chart_id. Use it in the same session to redraw the
-chart in place, even if the buffer is hidden. Supply update and series;
-omit kind, source and other chart options. add_series adds complete
-series using the existing labels. append_points takes one {values, x?}
-batch per existing series, in order. Match the existing x format and
-supply new labels when the original chart has labels. Updates use the
-stored data, and the kind's validation still applies. Timeline does not
-support updates. Evicted or deleted charts cannot be updated.
+For line, scatter and stairs:
+- xlim and ylim set visible bounds as increasing [low, high] pairs.
+- xscale and yscale default to linear. log10 requires positive coordinates
+  and bounds on that axis, and requires numeric x on the x axis.
+- zero_y = true includes zero on a linear y axis. An explicit ylim must then
+  include zero.
+- For a labeled x axis without numeric x, coordinate options use 1-based
+  category positions.
 
-fn.chartifier_render, fn.system_prompt_layer.chartifier and skill.charting
+ticks requests 2 to 10 ticks and grid = true draws grid lines. style accepts
+braille (default), block or ascii. Pass x_unit for the x axis and unit for
+the y axis. references takes { axis, value, label? } records for reference
+lines. annotations takes { x, y, text } records for labels at data
+coordinates.
+
+A reference can take stat in place of value: mean, median, min, max, p90,
+p95 or p99, computed from series (1-based, default 1) after any transform.
+On axis x the stat uses that series' x values and needs numeric x. The line
+reads "y = 4.2 ms (mean of latency)" and the result reports the value. stat
+references cannot be combined with small_multiples.
+
+Press gl or gL in the chart window to switch the y or x axis between linear
+and log10 (|straps-chartifier-keys|).
+
+small_multiples = true draws 2 to 12 categorical series in bar, stacked,
+column, stacked_column, line, stairs or sparkline as one pane per series.
+Panes keep the same label order, and each pane gets its own scale unless you
+set explicit bounds. A series can set its own unit. Stacked kinds draw a
+single unstacked series in each pane.
+
+------------------------------------------------------------------------------
+UPDATING A CHART                                   *straps-chartifier-updates*
+
+A new chart returns chart_id. Use it from the same session, with update and
+series, to redraw that chart in place, even if its buffer is hidden. Omit
+kind, source and other chart options on updates.
+
+- add_series adds complete series using the existing labels.
+- append_points takes one { values, x? } batch per existing series, in the
+  original order. Supply matching x arrays for numeric-x series, and new
+  labels if the original chart had labels.
+
+Updates use the stored data and do not reread the source. The kind's
+validation still applies. Timeline does not support updates. An evicted or
+deleted chart cannot be updated. transform, compare, trend, stats and stat
+references are computed again over the full stored data.
+
+The stored data is the input before transform or compare:
+- A compare chart stores both series, so append_points takes two batches,
+  before then after, although the result reports one series. add_series on
+  a compare chart is refused.
+- A group_by chart with aggregate stores one aggregated value per group, so
+  append_points takes aggregated values.
+- A boxplot group_by chart stores one sample series per group, so
+  append_points takes one batch of raw samples per group.
+
+An axis scale set with gl or gL in the chart window stays in effect for
+updates, and the result says "y axis log10 (set in the chart window)". When
+the updated data cannot be drawn on that scale, that axis returns to the
+scale the agent set and the result says "y axis back to linear: <reason>".
+When both axes were switched, show_chart keeps the axis whose scale still
+works. When the update fails on every combination, show_chart refuses it and
+keeps the window's scales.
+
+------------------------------------------------------------------------------
+COMPUTED VALUES                                   *straps-chartifier-computed*
+
+show_chart computes these values in Lua and appends them to its result, so
+the agent quotes them instead of calculating them. Reported numbers use six
+significant digits.
+
+                                                     *straps-chartifier-trend*
+trend = { fit, window? } on line and scatter draws a dotted fit per series
+across that series' x range, adds a legend line under the plot, and reports
+the coefficients:
+- linear: y = a + b·x, least squares.
+- exponential: y = a·e^(b·x), least squares on ln y. Requires y > 0. Also
+  reports growth per x unit and the doubling or halving time.
+- power: y = a·x^b, least squares on ln x and ln y. Requires x > 0, y > 0.
+- logarithmic: y = a + b·ln(x). Requires x > 0.
+- moving_average with window (2 to one less than the series length), line
+  only: the trailing mean of window points.
+The fit computes R² on the values the regression uses: ln y for exponential
+and power fits. When e^a is too small or too large to print, the result
+writes the fit as y = e^(c + b·x) or y = e^(c + b·ln(x)). Fits use every
+point, including points outside xlim and ylim. A labeled line chart fits
+against category positions 1, 2, 3. trend cannot be combined with sort. A
+data mark takes precedence over a trend dot in the same cell, and a
+reference line takes precedence over a cell that only the trend crosses.
+
+                                                     *straps-chartifier-stats*
+stats = true reports n, min, max, mean, median, p90, p95, p99, sample
+standard deviation and sum for each series, computed on every value after
+transform or compare, including values outside xlim and ylim (raw samples
+for a histogram). Percentiles
+interpolate linearly between order statistics, as spreadsheet
+PERCENTILE.INC does. Timeline does not take stats. A boxplot always reports
+q1, median, q3, the whisker ends and the outlier count for each group.
+
+                                                 *straps-chartifier-transform*
+transform derives each series before drawing, for bar, stacked, diverging,
+column, stacked_column, line, stairs and sparkline:
+- cumulative: running sum.
+- delta: each value minus the previous one. Drops the first point, its
+  label and its x.
+- index: each value divided by the first value, times 100. The first value
+  must be positive. The unit is cleared.
+- percent_of_total: each value as a percentage of its series' sum.
+- percent_of_label: each value as a percentage of its label's total across
+  series. Needs labels and two or more series.
+The percent transforms set the unit to "%". cumulative, delta and index
+cannot be combined with sort. A transform or compare whose result
+overflows is refused with the series and point named. The kind's own
+rules apply to the derived values, so a delta with negative values needs a
+kind that accepts them. The inspector shows the derived value followed by
+the original.
+
+                                                   *straps-chartifier-compare*
+compare takes exactly two series, before then after, and draws one:
+- difference: after minus before.
+- percent_change: (after − before) / |before| × 100. Every before value
+  must be nonzero.
+Numeric-x series must share the same x values. compare cannot be combined
+with transform or small_multiples. The result names the largest and
+smallest change with their labels. A diverging source takes two value
+columns when compare is set.
+
+==============================================================================
+7. CONFIGURATION        *straps-chartifier-config* *straps-chartifier-options*
+
+Pass any key of require("straps_chartifier").config, defined in
+lua/straps_chartifier/init.lua, to setup(). Numeric sizes must be integers.
+
+                                                 *straps-chartifier-max_width*
+max_width       Integer >= 20, default 100.
+                Chart width cap in cells; width in a call clamps to it. A
+                call without width draws at the chart window's text width,
+                capped at max_width.
+
+                                                    *straps-chartifier-height*
+height          Integer 1 through 40, default 8.
+                Plot height in rows for column, stacked_column, line,
+                scatter and stairs charts when the call passes no height.
+
+                                                  *straps-chartifier-max_bars*
+max_bars        Integer >= 1, default 60.
+                Cap on categorical labels, histogram bins, boxplot groups,
+                heatmap rows and columns, and timeline spans.
+
+                                                 *straps-chartifier-highlight*
+highlight       Boolean, default true.
+                Place extmarks from the renderer's spans.
+
+                                              *straps-chartifier-prompt_layer*
+prompt_layer    Boolean, default true.
+                Emit the "# Charts" prompt section; false makes the layer
+                return nil. false leaves the layer registered, so it still
+                blocks contextual sessions (|straps-chartifier-tools|).
+
+                                                     *straps-chartifier-split*
+split           "vertical" (default) or "horizontal".
+                Default split direction; a call's split overrides it.
+
+==============================================================================
+8. HIGHLIGHT GROUPS                             *straps-chartifier-highlights*
+            *hl-StrapsChartSeries1* *hl-StrapsChartAxis* *hl-StrapsChartTitle*
+       *hl-StrapsChartPositive* *hl-StrapsChartNegative* *hl-StrapsChartHeat1*
+       *hl-StrapsChartSeries2* *hl-StrapsChartSeries3* *hl-StrapsChartSeries4*
+       *hl-StrapsChartSeries5* *hl-StrapsChartSeries6* *hl-StrapsChartSeries7*
+           *hl-StrapsChartSeries8* *hl-StrapsChartHeat2* *hl-StrapsChartHeat3*
+             *hl-StrapsChartHeat4* *hl-StrapsChartHeat5* *hl-StrapsChartHeat6*
+                                   *hl-StrapsChartHeat7* *hl-StrapsChartHeat8*
+
+These groups are defined with default = true, so a colorscheme or an
+nvim_set_hl call takes precedence:
+
+  StrapsChartSeries1 .. StrapsChartSeries8   One per series.
+  StrapsChartAxis       Links to Comment.
+  StrapsChartTitle      Links to Title.
+  StrapsChartPositive   Links to DiffAdd.
+  StrapsChartNegative   Links to DiffDelete.
+  StrapsChartHeat1 .. StrapsChartHeat8       Heatmap colors, low to high.
+
+==============================================================================
+9. STATUS AND HEALTH     *straps-chartifier-status* *straps-chartifier-health*
+
+                                                  *straps_chartifier.status()*
+require("straps_chartifier").status() returns a table with tool, prompt_layer
+and config. prompt_layer is one of:
+- "registered"
+- "disabled by config.prompt_layer" (the layer stays registered and returns
+  nil)
+- "not registered: straps setup() has not run"
+
+:checkhealth straps_chartifier reports whether Straps is on 'runtimepath',
+whether show_chart is registered, and the prompt-layer status. It draws no
+chart.
+
+==============================================================================
+10. REGISTRY ENTRIES                              *straps-chartifier-registry*
+                                                       *straps-chartifier-api*
+
+A registry entry is a named function, tool, hook or text that Straps looks
+up at run time and that you can redefine (|straps-registry|). These entries
 are registered defaults; user redefinitions remain in effect.
 
-*straps-chartifier-status*
-require("straps_chartifier").status() returns tool, prompt_layer and config.
-:checkhealth straps_chartifier reports registration and prompt-layer status.
+                                              *straps_chartifier.show_chart()*
+tool.show_chart  (input, ctx) -> string
+    Normalize the input, draw through fn.chartifier_render, open the split.
+    Capability read.
 
-vim:tw=78:ts=8:ft=help:norl:
+                                                        *fn.chartifier_render*
+fn.chartifier_render  (spec) -> { lines, spans, regions? }
+    Source: lua/straps_chartifier/render.lua. Highlight spans are
+    { row, col_start, col_end, group }. Inspection regions are
+    { row, col_start, col_end, text, label? }. Positions use 0-based rows and
+    byte columns with an exclusive end. :StrapsEdit fn.chartifier_render
+    replaces the renderer.
+
+                                           *fn.system_prompt_layer.chartifier*
+fn.system_prompt_layer.chartifier  (opts) -> string|nil
+    Source: LAYER in lua/straps_chartifier/prompt.lua.
+
+                                                              *skill.charting*
+skill.charting  prose
+    Source: SKILL in lua/straps_chartifier/prompt.lua. Covers picking a
+    kind, labels, units, and what to say beside a chart.
+
+ vim:tw=78:ts=8:ft=help:norl:
