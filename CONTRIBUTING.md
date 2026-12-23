@@ -20,9 +20,9 @@ The development shell provides Neovim, busted and nlua, and sets `STRAPS_ROOT` t
 
 `STRAPS_ROOT` names the Straps checkout the specs load. Without it, `tests/helpers.lua` falls back to `.ref/straps`, then `../straps`.
 
-Known issue: the flake's locked Straps input has neither `straps.tabular` nor `straps.contextual_targets`. With the development shell's default `STRAPS_ROOT`, `tests/source_spec.lua` fails with `source requires a straps revision with straps.tabular` and with errors such as `attempt to index local 'out' (a nil value)`, where a spec indexes the nil that `source.resolve` returns. `tests/tool_spec.lua` fails with `show_chart: source requires a straps revision with straps.tabular`. `tests/admission_spec.lua` fails with `module 'straps.contextual_targets' not found`. `tests/toggle_spec.lua` fails its CSV source case for the same reason. Run the specs against a current Straps checkout with `STRAPS_ROOT=/path/to/straps`; all fourteen pass there.
+Known issue: the flake's locked Straps input has no `straps.tabular`. With the development shell's default `STRAPS_ROOT`, `tests/source_spec.lua` fails with `source requires a straps revision with straps.tabular` and with errors such as `attempt to index local 'out' (a nil value)`, where a spec indexes the nil that `source.resolve` returns. `tests/tool_spec.lua` and `tests/admission_spec.lua` fail with `show_chart: source requires a straps revision with straps.tabular`. `tests/toggle_spec.lua` fails its CSV source case for the same reason. Run the specs against a current Straps checkout with `STRAPS_ROOT=/path/to/straps`; all fourteen pass there.
 
-`nix flake check --no-write-lock-file path:.` runs the same specs with the flake's Straps input, so it fails for the same reason until `flake.lock` moves to a Straps revision that has `straps.tabular` and `straps.contextual_targets`.
+`nix flake check --no-write-lock-file path:.` runs the same specs with the flake's Straps input, so it fails for the same reason until `flake.lock` moves to a Straps revision that has `straps.tabular`.
 
 ## Documentation
 

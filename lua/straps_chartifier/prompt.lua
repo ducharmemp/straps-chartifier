@@ -22,8 +22,7 @@ numbers its result reports instead of computing or scripting them.
 Keep labels short and pass units via unit. Prefer source for existing CSV or
 JSON data. If a command produces the data, run it separately with permission
 and save the output to a file before charting it. show_chart does not run commands.
-Check the source and row count in the result. In Straps contextual mode,
-show_chart is currently denied. Respect the gate. See skill.charting for details.]]
+Check the source and row count in the result. See skill.charting for details.]]
 
 M.SKILL = [[Charting guidance for show_chart, the long form of the "# Charts" prompt section.
 
@@ -74,8 +73,7 @@ values for aggregate="count". Omit label for boxplot and histogram. Timeline
 only takes direct spans. For a loaded buffer, start_line and end_line are 1-based and inclusive, and start_line must include the CSV header.
 If a command produces the data, run it separately under the normal execution gate and save CSV or
 JSON to a file. Pass that file as source.path and check the returned source and row count. show_chart
-does not execute commands. Straps contextual authorization currently denies show_chart, including
-calls with literal data. Respect the denial.
+does not execute commands.
 
 Keep the returned chart_id to update that chart from the same session. Set update to "add_series"
 with complete series and no new labels. Set update to "append_points" with one batch per existing

@@ -201,13 +201,6 @@ returns "show_chart: <reason>" without replacing the chart. trend, stats,
 transform and compare are described in |straps-chartifier-computed|.
 
 The ordinary Straps confirmation gate treats show_chart as capability read.
-Straps contextual authorization (|straps-contextual-authorization|)
-currently denies show_chart before it draws a chart or reads source data,
-including calls that contain only literal values. Straps also refuses to
-construct a contextual session while fn.system_prompt_layer.chartifier is
-registered, and the extension registers it together with show_chart.
-prompt_layer = false does not remove the entry, so a contextual session
-cannot start while straps-chartifier is loaded.
 
 ------------------------------------------------------------------------------
 KINDS                                                *straps-chartifier-kinds*
@@ -476,8 +469,7 @@ highlight       Boolean, default true.
                                               *straps-chartifier-prompt_layer*
 prompt_layer    Boolean, default true.
                 Emit the "# Charts" prompt section; false makes the layer
-                return nil. false leaves the layer registered, so it still
-                blocks contextual sessions (|straps-chartifier-tools|).
+                return nil. false leaves the layer registered.
 
                                                      *straps-chartifier-split*
 split           "vertical" (default) or "horizontal".
