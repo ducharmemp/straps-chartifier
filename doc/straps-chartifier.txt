@@ -243,6 +243,41 @@ timeline        One horizontal time span per row on a shared scale. spans
                 takes { label, start, finish } records with
                 0 <= start <= finish. Omit series and labels.
 
+Printed numbers ~
+A chart prints integers in full below 1e15. It prints other values with two
+decimals, or with as many more as tell the printed values apart, usually up
+to six significant digits. It prints more than six when two values that round
+to different two-decimal numbers would otherwise print the same, such as
+0.0149999999 and 0.01500001. Trailing zeros are dropped. Values below 0.0001
+and from 1e15 print with an exponent. Two values print the same when they
+agree to two decimals and to six significant digits. The inspector shows the
+exact value, and for a histogram the exact bin edges. Heatmap cells print
+exact values.
+
+Long labels ~
+A label beside a chart takes at most 40% of the chart width. A longer label
+is cut at the start, so a path keeps its file name: "…artifier/view.lua".
+Different labels that would then print the same are cut in the middle, around
+the first character that differs: "linux-x8…e build" and "linux-aa…e build".
+Labels that still print the same after these cuts end in a number:
+"…/users/index.test.ts #5" is the fifth label of the chart, counted from the
+top. Under a line or stairs chart, labels are counted from the left, and the
+count includes labels left out because they do not fit. Series names are
+counted in series order. If another label already prints that text, the number
+is higher than the label count. To read the whole label, move the cursor onto
+a plotted value; the inspector shows it below the chart row.
+
+Different labels in one chart, or in one pane of small_multiples, never print
+the same text. Each pane cuts its labels alone. A number can pass the 40%
+limit only when it does not fit: for 60 labels below a width of 13, which is
+less than the minimum of 20. At 20 and up the limit holds for 300 labels of any
+text.
+
+The same limit applies to category labels under a line or stairs chart,
+where style = "ascii" marks the cut with "...". Histogram bin labels
+are not cut. On a plotted value, the inspector shows the whole label and gf
+opens the whole path.
+
 ------------------------------------------------------------------------------
 CSV AND JSON SOURCES                                *straps-chartifier-source*
 

@@ -13,6 +13,8 @@ local LEFT = { "▏", "▎", "▍", "▌", "▋", "▊", "▉" }
 local HALF_RIGHT = "▐"
 local FULL = "█"
 local SERIES_GROUPS = 8
+local MIN_DIGITS, USUAL_DIGITS, EXACT_DIGITS, MIN_DECIMALS = 3, 6, 17, 2
+local LABEL_SHARE = 0.4
 
 local function finite(v)
   return type(v) == "number" and v == v and v < math.huge and v > -math.huge
@@ -39,6 +41,115 @@ local function pad_left(s, w)
   return string.rep(" ", math.max(0, w - dwidth(s))) .. s
 end
 
+local function take(characters, first, step, room)
+  local last = first - step
+  while characters[last + step] and dwidth(characters[last + step]) <= room do
+    last = last + step
+    room = room - dwidth(characters[last])
+  end
+  return last
+end
+
+local function cut_middle(characters, difference, limit, mark)
+  local markw = dwidth(mark)
+  local room = limit - markw
+  local through = dwidth(table.concat(characters, "", 1, difference))
+  local name = table.concat(characters):match("[^/]*$")
+  local tail = #name < #table.concat(characters) and dwidth(name) or math.floor(room / 3)
+  local shortest = markw + dwidth(characters[difference])
+  local from_start = through <= math.max(shortest, room - tail)
+  tail = math.min(math.max(tail, math.floor(room / 2)), room - (from_start and through or shortest))
+  local start = from_start and 1 or difference
+  local finish = take(characters, start, 1, room - tail - (from_start and 0 or markw))
+  local resume = math.max(finish + 1, take(characters, #characters, -1, tail))
+  return (from_start and "" or mark) .. table.concat(characters, "", start, finish)
+    .. (resume > finish + 1 and mark or "") .. table.concat(characters, "", resume)
+end
+
+local function first_difference(group)
+  local position = 1
+  while true do
+    local character = group[1].characters[position]
+    for _, item in ipairs(group) do
+      if item.characters[position] ~= character then return position end
+    end
+    position = position + 1
+  end
+end
+
+local function by_text(items)
+  local groups, order = {}, {}
+  for _, item in ipairs(items) do
+    if not groups[item.text] then
+      groups[item.text] = {}
+      order[#order + 1] = item.text
+    end
+    table.insert(groups[item.text], item)
+  end
+  return vim.tbl_map(function(text) return groups[text] end, order)
+end
+
+local function cut_start(characters, limit, mark)
+  return mark .. table.concat(characters, "", take(characters, #characters, -1, limit - dwidth(mark)))
+end
+
+local function numbered(item, number, limit, mark)
+  local suffix = " #" .. number
+  local room = limit - dwidth(suffix)
+  if room <= dwidth(mark) then return "#" .. number end
+  return cut_start(item.characters, room, mark) .. suffix
+end
+
+local function cut_equal(items, limit, mark)
+  for _, group in ipairs(by_text(items)) do
+    if #group > 1 then
+      local difference = first_difference(group)
+      for _, item in ipairs(group) do
+        if not item.whole and item.characters[difference] then
+          local text = cut_middle(item.characters, difference, limit, mark)
+          if dwidth(text) <= limit then item.text = text end
+        end
+      end
+    end
+  end
+end
+
+local function separate(items, limit, mark)
+  cut_equal(items, limit, mark)
+  cut_equal(items, limit, mark)
+  local used, equal = {}, {}
+  for _, group in ipairs(by_text(items)) do
+    for _, item in ipairs(group) do
+      if #group == 1 or item.whole then used[item.text] = true else equal[#equal + 1] = item end
+    end
+  end
+  for _, item in ipairs(equal) do
+    local number = item.position
+    item.text = numbered(item, number, limit, mark)
+    while used[item.text] do
+      number = number + items.count
+      item.text = numbered(item, number, limit, mark)
+    end
+  end
+end
+
+function M.fit_labels(labels, width, indent, mark)
+  indent, mark = indent or 0, mark or "…"
+  local limit = math.floor(width * LABEL_SHARE) - indent
+  local items, seen = { count = #labels }, {}
+  for position, label in ipairs(labels) do
+    if not seen[label] then
+      local whole = dwidth(label) <= limit
+      local characters = vim.fn.split(label, "\\zs")
+      seen[label] = { characters = characters, position = position, whole = whole,
+        text = whole and label or cut_start(characters, limit, mark) }
+      items[#items + 1] = seen[label]
+    end
+  end
+  separate(items, limit, mark)
+  return vim.tbl_map(function(label) return string.rep(" ", indent) .. seen[label].text end, labels)
+end
+
 local function round(x)
   return math.floor(x + 0.5)
 end
@@ -47,17 +158,40 @@ function M.series_group(i)
   return "StrapsChartSeries" .. ((i - 1) % SERIES_GROUPS + 1)
 end
 
-function M.format_number(n)
+function M.format_number(n, digits)
   if n ~= n then return "nan" end
   if n == math.huge then return "inf" end
   if n == -math.huge then return "-inf" end
   if n == math.floor(n) and math.abs(n) < 1e15 then return string.format("%d", n) end
-  local s = string.format("%.2f", n):gsub("0+$", ""):gsub("%.$", "")
+  digits = digits or MIN_DIGITS
+  local magnitude = math.abs(n)
+  if magnitude < 1e-4 or magnitude >= 1e15 then return string.format("%." .. digits .. "g", n) end
+  local exponent = math.floor(math.log10(magnitude))
+  local decimals = math.max(MIN_DECIMALS, digits - 1 - exponent)
+  local s = string.format("%." .. decimals .. "f", n):gsub("0+$", ""):gsub("%.$", "")
   return s
 end
 
-function M.with_unit(n, unit)
-  local s = M.format_number(n)
+function M.significant_digits(values)
+  local function distinct(digits)
+    local two_decimals, separate = {}, true
+    for _, value in ipairs(values) do
+      local text, rounded = M.format_number(value, digits), tonumber(string.format("%.2f", value))
+      separate = separate and (two_decimals[text] or rounded) == rounded
+      two_decimals[text] = rounded
+    end
+    return vim.tbl_count(two_decimals), separate
+  end
+  local usual = distinct(USUAL_DIGITS)
+  for digits = MIN_DIGITS, EXACT_DIGITS - 1 do
+    local count, separate = distinct(digits)
+    if separate and count >= usual then return digits end
+  end
+  return EXACT_DIGITS
+end
+
+function M.with_unit(n, unit, digits)
+  local s = M.format_number(n, digits)
   if type(unit) ~= "string" or unit == "" then return s end
   if unit:match("^%a") then return s .. " " .. unit end
   return s .. unit
@@ -339,23 +473,28 @@ local function render_bar(out, spec)
   local series, labels, unit = spec.series, spec.labels, spec.unit
   local _, max = extremes(series)
   local rows = {}
+  local shown = spec.bin_labels or M.fit_labels(labels, spec.width)
   if #series == 1 then
     for i, label in ipairs(labels) do
-      rows[#rows + 1] = { label = label, value = series[1].values[i], series = 1, category = label, index = i }
+      rows[#rows + 1] = { label = shown[i], value = series[1].values[i], series = 1, category = label, index = i }
     end
   else
+    local names = M.fit_labels(vim.tbl_map(function(ser) return ser.name end, series), spec.width, 2)
     for i, label in ipairs(labels) do
-      rows[#rows + 1] = { label = label }
+      rows[#rows + 1] = { label = shown[i], category = label }
       for s, ser in ipairs(series) do
-        rows[#rows + 1] = { label = "  " .. ser.name, value = ser.values[i], series = s, category = label, index = i }
+        rows[#rows + 1] = { label = names[s], value = ser.values[i], series = s, category = label, index = i }
       end
     end
   end
+  local printed = {}
+  for _, r in ipairs(rows) do printed[#printed + 1] = r.value end
+  local digits = M.significant_digits(printed)
   local labelw, valuew = 0, 0
   for _, r in ipairs(rows) do
     labelw = math.max(labelw, dwidth(r.label))
     if r.value then
-      r.text = M.with_unit(r.value, unit)
+      r.text = M.with_unit(r.value, unit, digits)
       valuew = math.max(valuew, dwidth(r.text))
     end
   end
@@ -363,7 +502,7 @@ local function render_bar(out, spec)
   for _, r in ipairs(rows) do
     if not r.value then
       add_line(out, r.label)
-      region(out, 0, #r.label, r.label, r.label)
+      region(out, 0, #r.label, r.category, r.category)
     else
       local bar, cells = hbar(r.value, max, barw)
       local prefix = pad_right(r.label, labelw) .. " │"
@@ -381,17 +520,18 @@ end
 local function render_stacked(out, spec)
   local series, labels, unit = spec.series, spec.labels, spec.unit
   local totals = row_totals(series, #labels)
+  local digits = M.significant_digits(totals)
   local max, labelw, valuew = 0, 0, 0
-  local texts = {}
+  local texts, shown = {}, M.fit_labels(labels, spec.width)
   for i, label in ipairs(labels) do
     max = math.max(max, totals[i])
-    labelw = math.max(labelw, dwidth(label))
-    texts[i] = M.with_unit(totals[i], unit)
+    labelw = math.max(labelw, dwidth(shown[i]))
+    texts[i] = M.with_unit(totals[i], unit, digits)
     valuew = math.max(valuew, dwidth(texts[i]))
   end
   local barw = math.max(1, spec.width - labelw - 3 - valuew)
   for i, label in ipairs(labels) do
-    local prefix = pad_right(label, labelw) .. " │"
+    local prefix = pad_right(shown[i], labelw) .. " │"
     local parts, spans, col, cells, cum = { prefix }, {}, #prefix, 0, 0
     local total_eighths = max > 0 and round(totals[i] / max * barw * 8) or 0
     local last, segments = 0, {}
@@ -442,12 +582,13 @@ local function render_diverging(out, spec)
   local values, labels, unit = spec.series[1].values, spec.labels, spec.unit
   local lo, hi = extremes(spec.series)
   local neg, pos = math.max(0, -lo), math.max(0, hi)
+  local digits = M.significant_digits(values)
   local labelw, valuew = 0, 0
-  local texts = {}
+  local texts, shown = {}, M.fit_labels(labels, spec.width)
   for i, label in ipairs(labels) do
-    labelw = math.max(labelw, dwidth(label))
+    labelw = math.max(labelw, dwidth(shown[i]))
     local v = values[i]
-    texts[i] = (v > 0 and "+" or "") .. M.with_unit(v, unit)
+    texts[i] = (v > 0 and "+" or "") .. M.with_unit(v, unit, digits)
     valuew = math.max(valuew, dwidth(texts[i]))
   end
   local barw = math.max(2, spec.width - labelw - 3 - valuew)
@@ -458,7 +599,7 @@ local function render_diverging(out, spec)
   local rightw = barw - leftw
   for i, label in ipairs(labels) do
     local v = values[i]
-    local prefix = pad_right(label, labelw) .. " "
+    local prefix = pad_right(shown[i], labelw) .. " "
     local left, right, spans = "", "", {}
     local lcells, rcells = 0, 0
     if v < 0 and leftw > 0 then
@@ -648,8 +789,13 @@ end
 
 local function render_sparkline(out, spec)
   local series, unit = spec.series, spec.unit
-  local namew = 0
-  for _, s in ipairs(series) do namew = math.max(namew, dwidth(s.name)) end
+  local names = M.fit_labels(vim.tbl_map(function(s) return s.name end, series), spec.width)
+  local namew, ends = 0, {}
+  for i, s in ipairs(series) do
+    namew = math.max(namew, dwidth(names[i]))
+    vim.list_extend(ends, { extremes({ s }) })
+  end
+  local digits = M.significant_digits(ends)
   for i, s in ipairs(series) do
     local lo, hi = extremes({ s })
     local chars = {}
@@ -658,8 +804,8 @@ local function render_sparkline(out, spec)
       chars[j] = LOWER[level]
     end
     local spark = table.concat(chars)
-    local prefix = pad_right(s.name, namew) .. " "
-    local line = prefix .. spark .. " " .. M.with_unit(lo, unit) .. ".." .. M.with_unit(hi, unit)
+    local prefix = pad_right(names[i], namew) .. " "
+    local line = prefix .. spark .. " " .. M.with_unit(lo, unit, digits) .. ".." .. M.with_unit(hi, unit, digits)
     add_line(out, line, { { #prefix, #prefix + #spark, M.series_group(i) } })
     local col = #prefix
     for j, ch in ipairs(chars) do
@@ -672,14 +818,14 @@ end
 
 function M.histogram_bins(values, bins, unit)
   local lo, hi = extremes({ { values = values } })
-  local function label(v)
+  local function exact_label(v)
     local n = M.exact_number(v)
     return unit and unit ~= "" and n .. (unit:match("^%a") and " " or "") .. unit or n
   end
   if lo == hi then
-    return { label(lo) }, { #values }
+    return { M.with_unit(lo, unit) }, { #values }, { exact_label(lo) }
   end
-  local counts, labels = {}, {}
+  local counts, labels, exact_labels = {}, {}, {}
   local range = hi - lo
   local function edge(i)
     if i == 0 then return lo end
@@ -692,7 +838,11 @@ function M.histogram_bins(values, bins, unit)
   for b = 1, bins do
     edges[b] = edge(b)
     counts[b] = 0
-    labels[b] = label(edges[b - 1]) .. ".." .. label(edges[b])
+    exact_labels[b] = exact_label(edges[b - 1]) .. ".." .. exact_label(edges[b])
+  end
+  local digits = M.significant_digits(vim.list_extend({ lo }, edges))
+  for b = 1, bins do
+    labels[b] = M.with_unit(edges[b - 1], unit, digits) .. ".." .. M.with_unit(edges[b], unit, digits)
   end
   for _, v in ipairs(values) do
     local first, last = 1, bins
@@ -703,13 +853,14 @@ function M.histogram_bins(values, bins, unit)
     end
     counts[first] = counts[first] + 1
   end
-  return labels, counts
+  return labels, counts, exact_labels
 end
 
 local function render_histogram(out, spec)
-  local labels, counts = M.histogram_bins(spec.series[1].values, spec.bins, spec.unit)
+  local shown, counts, labels = M.histogram_bins(spec.series[1].values, spec.bins, spec.unit)
   return render_bar(out, {
     labels = labels,
+    bin_labels = shown,
     series = { { name = "count", values = counts } },
     width = spec.width,
   })
@@ -718,7 +869,7 @@ end
 local helpers = {
   add_line = add_line, with_unit = M.with_unit, series_group = M.series_group, format_number = M.format_number,
   exact_number = M.exact_number, pad_left = pad_left, pad_right = pad_right, dwidth = dwidth, label_row = label_row,
-  add_legend = add_legend,
+  add_legend = add_legend, fit_labels = M.fit_labels, significant_digits = M.significant_digits,
 }
 
 local RENDERERS = {

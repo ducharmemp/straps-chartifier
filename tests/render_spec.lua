@@ -161,7 +161,7 @@ describe("normalize", function()
 end)
 
 describe("format_number", function()
-  it("prints integers without decimals and other values with two, trimmed", function()
+  it("prints integers without decimals and other values with at least two, trimmed", function()
     assert.equals("42", render.format_number(42))
     assert.equals("-7", render.format_number(-7))
     assert.equals("0", render.format_number(0))
@@ -169,6 +169,54 @@ describe("format_number", function()
     assert.equals("2.5", render.format_number(2.5))
     assert.equals("0.1", render.format_number(0.1))
     assert.equals("100", render.format_number(99.999))
+    assert.equals("0.00123", render.format_number(0.0012345))
+    assert.equals("0.0012345", render.format_number(0.0012345, 6))
+    assert.equals("1234.57", render.format_number(1234.5678))
+    assert.equals("123456.78", render.format_number(123456.78, 6))
+    assert.equals("123459.9", render.format_number(123459.9))
+    assert.equals("1.23e-07", render.format_number(1.2345e-7))
+    assert.equals("1e+20", render.format_number(1e20))
+  end)
+
+  it("uses the fewest digits from three to six that tell the values apart", function()
+    assert.equals(3, render.significant_digits({ 0.001, 0.002, 0.004 }))
+    assert.equals(4, render.significant_digits({ 1.0041, 1.0049, 1.0012 }))
+    assert.equals(6, render.significant_digits({ 1.00001, 1.00002 }))
+    assert.equals(3, render.significant_digits({ 0.1 + 0.2, 0.3 }))
+    assert.equals(3, render.significant_digits({ -0.0, 0, 0.5 }))
+  end)
+
+  it("keeps apart every pair of values that two decimals keep apart", function()
+    local pairs_of_values = { { 10000.12, 10000.14 }, { 100000.12, 100000.34 }, { 1766600000.25, 1766600001.75 },
+      { 0.9949999999, 0.9950000001 }, { 1e15, 1.0000001e15 }, { 1e16, 1e16 + 2 }, { -1e15 - 0.5, -1e15 - 1 } }
+    for _, values in ipairs(pairs_of_values) do
+      local digits = render.significant_digits(values)
+      assert.is_true(render.format_number(values[1], digits) ~= render.format_number(values[2], digits))
+    end
+    local bars = draw({ kind = "bar", width = 40, labels = { "a", "b" }, series = { { values = { 10000.12, 10000.14 } } } })
+    assert.matches(" 10000%.12$", bars.lines[1])
+    assert.matches(" 10000%.14$", bars.lines[2])
+    local line = draw({ kind = "line", width = 40, height = 3, labels = { "a", "b" }, series = { { values = { 100000.12, 100000.34 } } } })
+    assert.matches("^100000%.34│", line.lines[1])
+    assert.matches("^100000%.12│", line.lines[3])
+  end)
+
+  it("prints distinct small values in every kind that prints values", function()
+    local function chart(kind, values, extra)
+      return draw(vim.tbl_extend("force", { kind = kind, width = 40, height = 2, labels = { "a", "b" },
+        series = { { name = "n", values = values } } }, extra or {})).lines
+    end
+    assert.matches(" 0%.001$", chart("bar", { 0.001, 0.004 })[1])
+    assert.matches(" 0%.004$", chart("bar", { 0.001, 0.004 })[2])
+    assert.matches(" 1%.004$", chart("bar", { 1.0041, 1.0049 })[1])
+    assert.matches(" 1%.005$", chart("bar", { 1.0041, 1.0049 })[2])
+    assert.matches(" 1%.004$", chart("stacked", { 1.0041, 1.0049 })[1])
+    assert.matches(" %-0%.001$", chart("diverging", { -0.001, 1.0049 })[1])
+    assert.matches(" %+1%.005$", chart("diverging", { 1.0041, 1.0049 })[2])
+    assert.matches("^0%.004│", chart("column", { 0.001, 0.004 })[1])
+    assert.matches(" 1%.004%.%.1%.005$", chart("sparkline", { 1.0041, 1.0049 })[1])
+    assert.matches("^ *1%.005│", chart("line", { 1.0041, 1.0049 })[1])
+    assert.matches("^ *1%.004│", chart("line", { 1.0041, 1.0049 })[2])
   end)
 
   it("separates alphabetic units with a space and symbols without", function()
@@ -594,7 +642,197 @@ describe("sparkline", function()
   end)
 end)
 
+describe("labels", function()
+  local path = "extensions/straps-chartifier/lua/straps_chartifier/cartesian.lua"
+
+  it("keeps a label of 40% of the width and cuts a longer one at the start", function()
+    assert.equals(("x"):rep(16), render.fit_labels({ ("x"):rep(16) }, 40)[1])
+    assert.equals("…" .. ("x"):rep(15), render.fit_labels({ ("x"):rep(17) }, 40)[1])
+    assert.equals("  …" .. ("x"):rep(13), render.fit_labels({ ("x"):rep(17) }, 40, 2)[1])
+    assert.equals("…界界界", render.fit_labels({ ("界"):rep(9) }, 20)[1])
+    assert.equals("..." .. ("x"):rep(13), render.fit_labels({ ("x"):rep(17) }, 40, 0, "...")[1])
+  end)
+
+  it("cuts labels in the middle when cutting the start would print different labels the same", function()
+    assert.same({ "linux-x8…e build", "linux-aa…e build", "…n release build" },
+      render.fit_labels({ "linux-x86_64 release build", "linux-aarch64 release build", "darwin release build" }, 40))
+    assert.same({ "linux-x... build", "linux-a... build" },
+      render.fit_labels({ "linux-x86_64 release build", "linux-aarch64 release build" }, 40, 0, "..."))
+    local same = render.fit_labels({ ("x"):rep(20), ("x"):rep(20) }, 40)
+    assert.equals(same[1], same[2])
+    assert.same({ "…u…index.test.ts", "…p…index.test.ts", "…w…index.test.ts", "…d…index.test.ts" },
+      render.fit_labels({ "packages/auth/src/index.test.ts", "packages/api/src/index.test.ts",
+        "packages/web/src/index.test.ts", "packages/admin/src/index.test.ts" }, 40))
+    local paths = { "packages/a/src/index.test.ts", "packages/b/src/index.test.ts" }
+    local seen = {}
+    for _, shown in ipairs(render.fit_labels(paths, 40)) do
+      assert.is_true(vim.endswith(shown, "index.test.ts"))
+      assert.is_true(vim.fn.strdisplaywidth(shown) <= 16)
+      assert.is_nil(seen[shown])
+      seen[shown] = true
+    end
+  end)
+
+  it("numbers labels that differ in several places, inside the limit and apart from every other label", function()
+    local labels = {}
+    for _, area in ipairs({ "auth", "users" }) do
+      for _, package in ipairs({ "core", "client", "server" }) do
+        labels[#labels + 1] = ("packages/%s/src/%s/index.test.ts"):format(package, area)
+      end
+    end
+    assert.same({ "…ore/src/a…index.test.ts", "…c/auth/index.test.ts #2", "…auth/index.test.ts",
+      "…ore/src/u…index.test.ts", "…/users/index.test.ts #5", "…users/index.test.ts" }, render.fit_labels(labels, 60))
+  end)
+
+  it("never prints two labels the same, up to three differences and from the smallest width", function()
+    local parts = { { "core", "client", "server" }, { "auth", "users" }, { "界甲", "界乙", "" } }
+    local glue = { { "packages/", "/src/", "/", "/index.test.ts" }, { "build (", ", node-", ", ", " release)" },
+      { "界界界界", "/", "界界界界", "" }, { ("a"):rep(30), ("b"):rep(30), ("c"):rep(30), ("d"):rep(30) } }
+    for _, texts in ipairs(glue) do
+      local labels = { texts[1] }
+      for place, values in ipairs(parts) do
+        local longer = {}
+        for _, label in ipairs(labels) do
+          for _, value in ipairs(values) do longer[#longer + 1] = label .. value .. texts[place + 1] end
+        end
+        labels = longer
+        for width = 20, 100 do
+          for _, style in ipairs({ { 0, "…" }, { 2, "…" }, { 0, "..." }, { 2, "..." } }) do
+            local seen = {}
+            for _, shown in ipairs(render.fit_labels(labels, width, style[1], style[2])) do
+              if seen[shown] or vim.fn.strdisplaywidth(shown) > math.floor(width * 0.4) then
+                error(("width %d: %q is repeated or too wide"):format(width, shown))
+              end
+              seen[shown] = true
+            end
+          end
+        end
+      end
+    end
+  end)
+
+  it("keeps a number apart from a label that already ends in it", function()
+    local labels = {}
+    for _, first in ipairs({ "x", "y" }) do
+      for _, second in ipairs({ "1", "2" }) do
+        for _, third in ipairs({ "p", "q" }) do
+          labels[#labels + 1] = table.concat({ ("a"):rep(20), first, ("b"):rep(20), second, ("d"):rep(20), third, ("c"):rep(20) })
+        end
+      end
+    end
+    labels[9] = "…cccc #1"
+    local shown = render.fit_labels(labels, 20)
+    assert.same({ "…ccc #10", "…cccc #2", "…cccc #3" }, { shown[1], shown[2], shown[3] })
+    assert.equals("…cccc #1", shown[9])
+  end)
+
+  it("counts repeated labels in the number", function()
+    local labels = { "a", "a" }
+    for _, first in ipairs({ "x", "y" }) do
+      for _, second in ipairs({ "1", "2" }) do
+        for _, third in ipairs({ "p", "q" }) do
+          labels[#labels + 1] = table.concat({ ("a"):rep(20), first, ("b"):rep(20), second, ("d"):rep(20), third, ("c"):rep(20) })
+        end
+      end
+    end
+    assert.same({ "a", "a", "…cccc #3", "…cccc #4" }, vim.list_slice(render.fit_labels(labels, 20), 1, 4))
+  end)
+
+  it("keeps a label that fits whole when a cut label would print the same", function()
+    assert.same({ "…xxxxxxx", "yyyy…xxx" }, render.fit_labels({ "…xxxxxxx", ("y"):rep(5) .. ("x"):rep(20) }, 20))
+    local shown = render.fit_labels({ "…aba…aa…", "aabbbaba…aa…", "aabbbbaba…aa…" }, 20)
+    assert.same({ "…aba…aa…", "……aa… #2" }, { shown[1], shown[2] })
+  end)
+
+  it("does at most proportionally more work for more long labels", function()
+    local function calls(count)
+      local labels, counted, original = {}, 0, vim.fn.strdisplaywidth
+      for i = 1, count do labels[i] = ("a"):rep(60 + i) end
+      vim.fn.strdisplaywidth = function(...) counted = counted + 1; return original(...) end
+      local ok, err = pcall(render.fit_labels, labels, 40)
+      vim.fn.strdisplaywidth = original
+      assert(ok, err)
+      return counted
+    end
+    assert.is_true(calls(200) <= 2.2 * calls(100))
+  end)
+
+  it("tells similar long labels apart in every kind that cuts them", function()
+    local labels = { "linux-x86_64 release build", "linux-aarch64 release build" }
+    local both = { { name = "n", values = { 5, 10 } } }
+    local named = { { name = labels[1], values = { 1, 2 } }, { name = labels[2], values = { 3, 4 } } }
+    local charts = {
+      { kind = "bar", labels = labels, series = both }, { kind = "stacked", labels = labels, series = both },
+      { kind = "diverging", labels = labels, series = both }, { kind = "line", labels = labels, series = both, height = 3 },
+      { kind = "heatmap", labels = labels, series = both }, { kind = "bar", labels = { "a", "b" }, series = named },
+      { kind = "sparkline", labels = { "a", "b" }, series = named }, { kind = "boxplot", series = named },
+      { kind = "timeline", spans = { { label = labels[1], start = 0, finish = 1 }, { label = labels[2], start = 1, finish = 2 } } },
+    }
+    for _, chart in ipairs(charts) do
+      chart.width = 40
+      local text = table.concat(draw(chart).lines, "\n")
+      assert.is_true(text:find("linux%-x[^\n]-…[^\n]- build") ~= nil, chart.kind)
+      assert.is_true(text:find("linux%-a[^\n]-…[^\n]- build") ~= nil, chart.kind)
+    end
+  end)
+
+  it("draws bars beside a long path and keeps the path in the regions", function()
+    local input = { width = 60, labels = { path, "b.lua" }, series = { { name = "n", values = { 5, 10 } } } }
+    for _, kind in ipairs({ "bar", "stacked", "diverging" }) do
+      local o = draw(vim.tbl_extend("force", { kind = kind }, input))
+      assert.equals(24, vim.fn.strdisplaywidth((o.lines[1]:match("^(….-cartesian%.lua) "))), kind)
+      assert.is_true(vim.fn.strdisplaywidth(o.lines[2]) <= 60, kind)
+      assert.is_true(select(2, o.lines[2]:gsub("█", "")) >= 25, kind)
+      assert.equals(path, o.regions[1].label, kind)
+    end
+  end)
+
+  it("cuts series names in sub-rows and sparklines, and names in category rows", function()
+    local grouped = draw({ kind = "bar", width = 60, labels = { path },
+      series = { { name = path, values = { 5 } }, { name = "b", values = { 10 } } } })
+    assert.equals(24, vim.fn.strdisplaywidth(grouped.lines[1]))
+    assert.equals(path, grouped.regions[1].label)
+    assert.matches("^  ….-cartesian%.lua │", grouped.lines[2])
+    assert.equals(24, vim.fn.strdisplaywidth((grouped.lines[2]:match("^(.-) │"))))
+    local spark = draw({ kind = "sparkline", width = 60, labels = { "a", "b" }, series = { { name = path, values = { 1, 2 } } } })
+    assert.equals(24, vim.fn.strdisplaywidth((spark.lines[1]:match("^(….-lua) "))))
+  end)
+
+  it("draws a long category label under a line chart", function()
+    local o = draw({ kind = "line", width = 60, height = 2, labels = { path, "b" }, series = { { values = { 1, 2 } } } })
+    assert.matches("^ *…[^ ]*cartesian%.lua +b$", o.lines[4])
+    local texts = vim.tbl_map(function(region) return region.text end, o.regions)
+    assert.is_true(vim.list_contains(texts, path .. " · series 1: x = 1, y = 1"))
+    assert.is_true(vim.list_contains(texts, "series 1: x = 2, y = 2"))
+  end)
+end)
+
+describe("ascii style", function()
+  it("cuts a long category label with ASCII characters in every kind that has the style", function()
+    for _, kind in ipairs({ "line", "stairs" }) do
+      local series = { name = "n", values = { 1, 2 } }
+      local o = draw({ kind = kind, style = "ascii", width = 40, height = 3, labels = { ("x"):rep(30), "b" }, series = { series } })
+      local text = table.concat(o.lines, "\n")
+      assert.is_true(text:find("..." .. ("x"):rep(13) .. " ", 1, true) ~= nil, kind)
+      assert.is_nil(text:find("[\128-\255]"), kind)
+    end
+  end)
+end)
+
 describe("histogram", function()
+  it("keeps both edges of a bin label longer than 40% of the width", function()
+    local o = draw({ kind = "histogram", bins = 3, width = 60, unit = "bytes",
+      series = { { values = { 1073741824, 2147483648, 4294967296 } } } })
+    assert.matches("^1073741824 bytes%.%.2147483648 bytes │", o.lines[1])
+    assert.matches("^3221225472 bytes%.%.4294967296 bytes │", o.lines[3])
+  end)
+
+  it("prints rounded bin edges and keeps the exact edges in the regions", function()
+    local o = draw({ kind = "histogram", bins = 3, width = 60, series = { { values = { 0.1, 0.2, 0.3 } } } })
+    assert.matches("^0%.1%.%.0%.167 +│", o.lines[1])
+    assert.equals("0.1..0.16666666666666666", o.regions[1].label)
+  end)
+
   it("assigns a sample on an interior boundary to the next bin", function()
     local _, counts = render.histogram_bins({ 0.1, 0.25, 0.4 }, 2)
     assert.same({ 1, 2 }, counts)

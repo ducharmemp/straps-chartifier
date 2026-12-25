@@ -91,10 +91,20 @@ local function region(out, row, first, last, text, label)
   out.regions[#out.regions + 1] = { row = row, col_start = first, col_end = last, text = text, label = label }
 end
 
+local function named(shown, label, text)
+  return shown == label and text or label .. ": " .. text
+end
+
+local function add_range(out, spec, h, labelw, lo, hi)
+  local digits = h.significant_digits({ lo, hi })
+  h.add_line(out, string.rep(" ", labelw + 2) .. h.with_unit(lo, spec.unit, digits) .. " – " .. h.with_unit(hi, spec.unit, digits))
+end
+
 local function render_boxplot(out, spec, h)
   local lo, hi, labelw = math.huge, -math.huge, 0
-  for _, s in ipairs(spec.series) do
-    labelw = math.max(labelw, h.dwidth(s.name))
+  local names = h.fit_labels(vim.tbl_map(function(s) return s.name end, spec.series), spec.width)
+  for i, s in ipairs(spec.series) do
+    labelw = math.max(labelw, h.dwidth(names[i]))
     for _, v in ipairs(s.values) do lo, hi = math.min(lo, v), math.max(hi, v) end
   end
   local width = math.max(1, spec.width - labelw - 3)
@@ -111,7 +121,7 @@ local function render_boxplot(out, spec, h)
       if j < low or j > high then cells[position(v, lo, hi, width)] = "•" end
     end
     cells[position(median, lo, hi, width)] = "┃"
-    local prefix = h.pad_right(s.name, labelw) .. " │"
+    local prefix = h.pad_right(names[i], labelw) .. " │"
     local chart = table.concat(cells)
     h.add_line(out, prefix .. chart, { { #prefix, #prefix + #chart, h.series_group(i) } })
     local row = #out.lines - 1
@@ -119,10 +129,10 @@ local function render_boxplot(out, spec, h)
       local col = position(v, lo, hi, width)
       local first = #prefix
       for j = 1, col - 1 do first = first + #cells[j] end
-      region(out, row, first, first + #cells[col], h.exact_number(v), s.name)
+      region(out, row, first, first + #cells[col], named(names[i], s.name, h.exact_number(v)), s.name)
     end
   end
-  h.add_line(out, string.rep(" ", labelw + 2) .. h.with_unit(lo, spec.unit) .. " – " .. h.with_unit(hi, spec.unit))
+  add_range(out, spec, h, labelw, lo, hi)
 end
 
 local function render_heatmap(out, spec, h)
@@ -131,8 +141,10 @@ local function render_heatmap(out, spec, h)
     if not spec.unit or spec.unit == "" then return text end
     return text .. (spec.unit:match("^%a") and " " or "") .. spec.unit
   end
-  local labelw = 0
-  for _, label in ipairs(spec.labels) do labelw = math.max(labelw, h.dwidth(label)) end
+  local labelw, shown = 0, h.fit_labels(spec.labels, spec.width)
+  for i in ipairs(spec.labels) do
+    labelw = math.max(labelw, h.dwidth(shown[i]))
+  end
   local widths, cells = {}, {}
   local lo, hi = math.huge, -math.huge
   for _, s in ipairs(spec.series) do
@@ -155,7 +167,7 @@ local function render_heatmap(out, spec, h)
   for j, s in ipairs(spec.series) do header = header .. (j > 1 and "  " or "") .. h.pad_left(s.name, widths[j]) end
   h.add_line(out, header)
   for i, label in ipairs(spec.labels) do
-    local line = h.pad_right(label, labelw) .. "  "
+    local line = h.pad_right(shown[i], labelw) .. "  "
     local entries, spans = {}, {}
     for j, column in ipairs(cells) do
       if j > 1 then line = line .. "  " end
@@ -163,7 +175,7 @@ local function render_heatmap(out, spec, h)
       line = line .. string.rep(" ", widths[j] - cell.width)
       local first = #line
       line = line .. cell.text
-      entries[#entries + 1] = { first, #line, cell.text, label }
+      entries[#entries + 1] = { first, #line, named(shown[i], label, cell.text), label }
       spans[#spans + 1] = { first, #line, cell.group }
     end
     h.add_line(out, line, spans)
@@ -173,20 +185,21 @@ end
 
 local function render_timeline(out, spec, h)
   local lo, hi, labelw = math.huge, -math.huge, 0
-  for _, s in ipairs(spec.spans) do
+  local shown = h.fit_labels(vim.tbl_map(function(s) return s.label end, spec.spans), spec.width)
+  for i, s in ipairs(spec.spans) do
     lo, hi = math.min(lo, s.start), math.max(hi, s.finish)
-    labelw = math.max(labelw, h.dwidth(s.label))
+    labelw = math.max(labelw, h.dwidth(shown[i]))
   end
   local width = math.max(1, spec.width - labelw - 3)
   for i, s in ipairs(spec.spans) do
     local a, b = position(s.start, lo, hi, width), position(s.finish, lo, hi, width)
-    local prefix = h.pad_right(s.label, labelw) .. " │" .. string.rep(" ", a - 1)
+    local prefix = h.pad_right(shown[i], labelw) .. " │" .. string.rep(" ", a - 1)
     local bar = string.rep("━", b - a + 1)
     local text = h.exact_number(s.start) .. " – " .. h.exact_number(s.finish)
     h.add_line(out, prefix .. bar, { { #prefix, #prefix + #bar, h.series_group(i) } })
-    region(out, #out.lines - 1, #prefix, #prefix + #bar, text, s.label)
+    region(out, #out.lines - 1, #prefix, #prefix + #bar, named(shown[i], s.label, text), s.label)
   end
-  h.add_line(out, string.rep(" ", labelw + 2) .. h.with_unit(lo, spec.unit) .. " – " .. h.with_unit(hi, spec.unit))
+  add_range(out, spec, h, labelw, lo, hi)
 end
 
 function M.render(out, spec, helpers)

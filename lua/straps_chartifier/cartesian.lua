@@ -302,11 +302,6 @@ local function exact(v, unit)
   return s
 end
 
-local function number(h, v, unit)
-  local abs = math.abs(v)
-  if abs >= 1e9 or (abs > 0 and abs < 0.01) then return exact(v, unit) end
-  return h.with_unit(v, unit)
-end
 local function reference_text(spec, ref)
   local unit
   if ref.axis == "x" then unit = spec.x_unit else unit = spec.unit end
@@ -328,15 +323,17 @@ local function trend_label(fit, ascii)
 end
 
 local function axis_ticks(axis, count, h, unit)
-  local ticks = {}
+  local ticks, values = {}, {}
   for i = 0, count - 1 do
     local f = i / (count - 1)
     local coordinate = blend(axis.lo, axis.hi, f)
     local v = i == 0 and axis.raw_lo or (i == count - 1 and axis.raw_hi or nil)
     v = v or invert(axis, coordinate)
     local position = math.max(axis.lo, math.min(axis.hi, transform(v, axis.scale)))
-    ticks[#ticks + 1] = { f = f, position = position, text = number(h, v, unit) }
+    ticks[#ticks + 1], values[#values + 1] = { f = f, position = position }, v
   end
+  local digits = h.significant_digits(values)
+  for i, tick in ipairs(ticks) do tick.text = h.with_unit(values[i], unit, digits) end
   return ticks
 end
 
@@ -414,6 +411,7 @@ function M.render(out, spec, h)
   local xa, ya = axis_range(spec, "x"), axis_range(spec, "y")
   local style, height = spec.style, spec.height
   local ascii = style == "ascii"
+  local shown = spec.labels and h.fit_labels(spec.labels, spec.width, 0, ascii and "..." or nil)
   local vaxis, corner, haxis = ascii and "|" or "│", ascii and "+" or "└", ascii and "-" or "─"
   local sx, sy = unpack(styles[style])
   local maxy = height * sy - 1
@@ -501,12 +499,13 @@ function M.render(out, spec, h)
         local label = spec.labels and spec.labels[i]
         local content = s.name .. ": x = " .. exact(xval, spec.x_unit) .. ", y = " .. exact(yval, spec.unit)
         if s.original and s.original[i] then content = content .. " (" .. s.original[i] .. ")" end
+        if label and shown[i] ~= label then content = label .. " · " .. content end
         local r, c = math.floor(iy / sy), math.floor(ix / sx)
         inspect(r, c, content, label)
         marks[r][c] = true
       end
       if owner == 1 and spec.labels and x >= xa.lo and x <= xa.hi then
-        positions[#positions + 1], labels[#labels + 1] = cell_x(x), spec.labels[i]
+        positions[#positions + 1], labels[#labels + 1] = cell_x(x), shown[i]
       end
       px, py = x, y
     end

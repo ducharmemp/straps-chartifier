@@ -8,6 +8,8 @@ local helpers = {
   exact_number = render.exact_number,
   series_group = render.series_group,
   dwidth = vim.fn.strdisplaywidth,
+  fit_labels = render.fit_labels,
+  significant_digits = render.significant_digits,
   pad_right = function(s, n) return s .. string.rep(" ", n - vim.fn.strdisplaywidth(s)) end,
   pad_left = function(s, n) return string.rep(" ", n - vim.fn.strdisplaywidth(s)) .. s end,
   add_line = function(out, line, spans)
@@ -84,14 +86,35 @@ describe("extra charts", function()
 
   it("keeps the median glyph and both sample regions when an outlier shares its cell", function()
     local spec = assert(render.normalize({ kind = "boxplot", width = 20,
-      series = { { name = "long series name", values = { 0, 1, 2, 3, 100 } } } }))
+      series = { { name = "long series name", values = { 0, 1, 2, 2, 2, 3, 20, 1000 } } } }))
     local out = render.render(spec)
-    local median, outlier = out.regions[3], out.regions[5]
+    local median, outlier = out.regions[3], out.regions[7]
     assert.equals("┃", out.lines[median.row + 1]:sub(median.col_start + 1, median.col_end))
     assert.same({ median.row, median.col_start, median.col_end }, { outlier.row, outlier.col_start, outlier.col_end })
     local texts = {}
-    for i, r in ipairs(out.regions) do texts[i] = r.text end
-    assert.same({ "0", "1", "2", "3", "100" }, texts)
+    for i, r in ipairs(out.regions) do texts[i] = r.text:match("^long series name: (.+)$") end
+    assert.same({ "0", "1", "2", "2", "2", "3", "20", "1000" }, texts)
+  end)
+
+  it("cuts long labels at the start to 40% of the width and keeps the whole label in the regions", function()
+    local path = "lua/straps_chartifier/cartesian.lua"
+    local heatmap = render.render(assert(render.normalize({ kind = "heatmap", width = 40, labels = { path },
+      series = { { name = "n", values = { 1 } } } })))
+    assert.equals("…r/cartesian.lua  1", heatmap.lines[2])
+    assert.equals(path, heatmap.regions[1].label)
+    assert.equals(path .. ": 1", heatmap.regions[1].text)
+    local timeline = render.render(assert(render.normalize({ kind = "timeline", width = 40, unit = "s",
+      spans = { { label = path, start = 0, finish = 0.004 } } })))
+    assert.matches("^…r/cartesian%.lua │━", timeline.lines[1])
+    assert.equals(path, timeline.regions[1].label)
+    assert.equals(path .. ": 0 – 0.004", timeline.regions[1].text)
+    assert.matches("0 s – 0%.004 s$", timeline.lines[2])
+    local boxplot = render.render(assert(render.normalize({ kind = "boxplot", width = 40, unit = "s",
+      series = { { name = path, values = { 1.0041, 1.0049 } } } })))
+    assert.matches("^…r/cartesian%.lua │", boxplot.lines[1])
+    assert.equals(path, boxplot.regions[1].label)
+    assert.equals(path .. ": 1.0041", boxplot.regions[1].text)
+    assert.matches("1%.004 s – 1%.005 s$", boxplot.lines[2])
   end)
 
   it("shows rectangular heatmap values and byte regions", function()
